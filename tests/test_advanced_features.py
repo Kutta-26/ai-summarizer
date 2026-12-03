@@ -450,3 +450,439 @@ def test_contradiction_oversized_summary_guard():
     assert res.status_code == 400
     assert "exceeds maximum context limit" in res.json().get("detail", "").lower()
 
+
+# ============================================================
+# 7. HIERARCHICAL CONCURRENCY & RATE-LIMIT HARDENING TESTS
+# ============================================================
+
+def test_hierarchical_small_single_chunk_fast_path():
+    """Verify small single-chunk document completes hierarchical endpoint cleanly."""
+    small_doc = "AI Summarizer processes short documents in a single section."
+    with patch(
+        "app.services.groq_service._call_groq_chat",
+        return_value="Single section summary."
+    ):
+        res = client.post(
+            "/summarize-hierarchical",
+            files={"file": ("small.txt", small_doc.encode("utf-8"), "text/plain")},
+            data={"chunk_size": 2000, "length": "short", "format": "paragraph"}
+        )
+        assert res.status_code == 200
+        data = res.json()
+        assert data["total_sections"] == 1
+        assert data["final_summary"] == "Single section summary."
+
+
+def test_hierarchical_large_multichunk_bounded_concurrency():
+    """Verify large multi-chunk document caps concurrent Map workers at 2 by default."""
+    import threading
+    import time
+
+    sections = [
+        f"# Section {i}\n" + (f"Unique enterprise metric {i} reached {i * 10} units in quarter {i}. " * 20)
+        for i in range(1, 13)
+    ]
+    large_doc = "\n\n".join(sections)
+
+    active = 0
+    peak_active = 0
+    lock = threading.Lock()
+
+    def _tracked_chat(messages, temperature=0.2, operation="operation", response_format=None, **kwargs):
+        nonlocal active, peak_active
+        with lock:
+            active += 1
+            if active > peak_active:
+                peak_active = active
+        time.sleep(0.01)
+        with lock:
+            active -= 1
+        return f"Synthesized output for {operation}."
+
+    with patch("app.services.groq_service._call_groq_chat", side_effect=_tracked_chat):
+        res = client.post(
+            "/summarize-hierarchical",
+            files={"file": ("large_12.txt", large_doc.encode("utf-8"), "text/plain")},
+            data={"chunk_size": 1500, "length": "medium", "format": "paragraph"}
+        )
+        assert res.status_code == 200
+        data = res.json()
+        assert data["total_sections"] >= 8
+        assert peak_active <= 2
+
+
+def test_hierarchical_simulated_rate_limit_error_propagates_sanitized():
+    """Verify simulated Groq RateLimitError in Map phase returns sanitized 500 and cleans uploads."""
+    from groq import RateLimitError
+    from unittest.mock import MagicMock
+    from app.core.config import UPLOAD_DIR
+
+    multi_doc = "\n\n".join(
+        f"# Part {i}\n" + (f"Detailed operational report paragraph {i}. " * 30)
+        for i in range(1, 6)
+    )
+
+    mock_resp = MagicMock()
+    mock_resp.status_code = 429
+    mock_resp.headers = {"retry-after": "0.1"}
+    rate_err = RateLimitError(message="Rate limit exceeded with key gsk_secret1234567890", response=mock_resp, body=None)
+
+    mock_client = MagicMock()
+    mock_client.chat.completions.create.side_effect = rate_err
+
+    before_files = set(p.name for p in UPLOAD_DIR.iterdir()) if UPLOAD_DIR.exists() else set()
+
+    now = [1000.0]
+    clock_lock = __import__("threading").Lock()
+
+    def _fake_monotonic():
+        with clock_lock:
+            return now[0]
+
+    def _fake_sleep(seconds):
+        with clock_lock:
+            now[0] += seconds
+
+    with patch("app.services.groq_service.get_groq_client", return_value=mock_client), \
+         patch("time.monotonic", side_effect=_fake_monotonic), \
+         patch("time.sleep", side_effect=_fake_sleep):
+        res = client.post(
+            "/summarize-hierarchical",
+            files={"file": ("ratelimit.txt", multi_doc.encode("utf-8"), "text/plain")},
+            data={"chunk_size": 1000}
+        )
+
+    assert res.status_code == 500
+    detail = res.json()["detail"]
+    assert "rate limit" in detail.lower()
+    assert "gsk_" not in detail
+
+    after_files = set(p.name for p in UPLOAD_DIR.iterdir()) if UPLOAD_DIR.exists() else set()
+    assert after_files == before_files
+
+
+def test_hierarchical_cooldown_paces_on_rate_limit_state():
+    """Verify per-run rate_limit_state paces subsequent worker calls when cooldown is active."""
+    import threading
+    from unittest.mock import MagicMock
+    from app.services.groq_service import _call_groq_chat
+
+    now = [1000.0]
+    sleeps = []
+
+    def _fake_monotonic():
+        return now[0]
+
+    def _fake_sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    mock_response = MagicMock()
+    mock_response.choices = [MagicMock(message=MagicMock(content="Paced summary."))]
+    mock_client = MagicMock()
+    mock_client.chat.completions.create.return_value = mock_response
+
+    state = {"lock": threading.Lock(), "until": 1002.0}
+    with patch("app.services.groq_service.get_groq_client", return_value=mock_client), \
+         patch("time.monotonic", side_effect=_fake_monotonic), \
+         patch("time.sleep", side_effect=_fake_sleep):
+        out = _call_groq_chat(
+            messages=[{"role": "user", "content": "Test"}],
+            operation="section 2 summarization",
+            rate_limit_state=state
+        )
+        assert out == "Paced summary."
+        assert len(sleeps) == 1
+        assert sleeps[0] == 2.0
+
+
+def test_hierarchical_worker_429_propagates_cooldown_to_other_worker():
+    """Verify a 429 RateLimitError in one worker updates shared state so another worker respects cooldown."""
+    import threading
+    from groq import RateLimitError
+    from unittest.mock import MagicMock
+    from app.services.groq_service import _call_groq_chat
+
+    now = [1000.0]
+    worker2_sleeps = []
+
+    def _fake_monotonic():
+        return now[0]
+
+    def _worker1_sleep(seconds):
+        now[0] += seconds
+
+    def _worker2_sleep(seconds):
+        worker2_sleeps.append(seconds)
+        now[0] += seconds
+
+    mock_resp = MagicMock()
+    mock_resp.status_code = 429
+    mock_resp.headers = {"retry-after": "2.0"}
+    rate_err = RateLimitError(message="Rate limit exceeded", response=mock_resp, body=None)
+
+    ok_response = MagicMock()
+    ok_response.choices = [MagicMock(message=MagicMock(content="Recovered summary."))]
+
+    worker1_client = MagicMock()
+    worker1_client.chat.completions.create.side_effect = [rate_err, ok_response]
+
+    worker2_client = MagicMock()
+    worker2_client.chat.completions.create.return_value = ok_response
+
+    state = {"lock": threading.Lock(), "until": 0.0}
+
+    with patch("app.services.groq_service.get_groq_client", return_value=worker1_client), \
+         patch("time.monotonic", side_effect=_fake_monotonic), \
+         patch("time.sleep", side_effect=_worker1_sleep):
+        out1 = _call_groq_chat(
+            messages=[{"role": "user", "content": "Chunk 1"}],
+            operation="section 1 summarization",
+            rate_limit_state=state
+        )
+    assert out1 == "Recovered summary."
+    assert state["until"] > 0.0
+
+    # Simulate worker 2 entering immediately when worker 1 hit 429 (cooldown still 2s ahead)
+    state["until"] = now[0] + 2.0
+    with patch("app.services.groq_service.get_groq_client", return_value=worker2_client), \
+         patch("time.monotonic", side_effect=_fake_monotonic), \
+         patch("time.sleep", side_effect=_worker2_sleep):
+        out2 = _call_groq_chat(
+            messages=[{"role": "user", "content": "Chunk 2"}],
+            operation="section 2 summarization",
+            rate_limit_state=state
+        )
+    assert out2 == "Recovered summary."
+    assert len(worker2_sleeps) == 1
+    assert worker2_sleeps[0] >= 2.0
+
+
+def test_hierarchical_max_workers_env_configuration_and_clamping(monkeypatch):
+    """Verify HIERARCHICAL_MAX_WORKERS supports 1, 2, 4 and clamps 99 -> 4 (and invalid -> 2)."""
+    import threading
+    import time
+    from app.services.groq_service import _get_hierarchical_max_workers, hierarchical_summarize
+
+    for raw_val, expected in [("1", 1), ("2", 2), ("4", 4), ("99", 4), ("0", 1), ("invalid", 2)]:
+        monkeypatch.setenv("HIERARCHICAL_MAX_WORKERS", raw_val)
+        assert _get_hierarchical_max_workers() == expected
+
+    sections = [
+        f"# Section {i}\n" + (f"Enterprise metric {i} reached {i * 10} units. " * 20)
+        for i in range(1, 9)
+    ]
+    doc_text = "\n\n".join(sections)
+
+    for configured, expected_cap in [("1", 1), ("4", 4)]:
+        monkeypatch.setenv("HIERARCHICAL_MAX_WORKERS", configured)
+        active = 0
+        peak_active = 0
+        lock = threading.Lock()
+
+        def _tracked_chat(messages, temperature=0.2, operation="operation", response_format=None, **kwargs):
+            nonlocal active, peak_active
+            with lock:
+                active += 1
+                if active > peak_active:
+                    peak_active = active
+            time.sleep(0.01)
+            with lock:
+                active -= 1
+            return f"Summary for {operation}."
+
+        with patch("app.services.groq_service._call_groq_chat", side_effect=_tracked_chat):
+            result = hierarchical_summarize(doc_text, chunk_size=1500, length="short", format="paragraph")
+        assert result["total_sections"] >= 4
+        assert peak_active <= expected_cap
+
+
+def test_hierarchical_cancels_pending_futures_on_chunk_failure(monkeypatch):
+    """Verify pending Map futures are cancelled when a chunk fails in hierarchical_summarize."""
+    import concurrent.futures
+    import pytest
+    from app.services.groq_service import hierarchical_summarize
+
+    monkeypatch.setenv("HIERARCHICAL_MAX_WORKERS", "1")
+    sections = [
+        f"# Section {i}\n" + (f"Detailed operational paragraph {i}. " * 30)
+        for i in range(1, 7)
+    ]
+    doc_text = "\n\n".join(sections)
+
+    cancel_calls = 0
+    original_cancel = concurrent.futures.Future.cancel
+
+    def _spy_cancel(self):
+        nonlocal cancel_calls
+        cancel_calls += 1
+        return original_cancel(self)
+
+    with patch.object(concurrent.futures.Future, "cancel", _spy_cancel), \
+         patch("app.services.groq_service._call_groq_chat", side_effect=RuntimeError("Simulated chunk failure")):
+        with pytest.raises(RuntimeError, match="Simulated chunk failure"):
+            hierarchical_summarize(doc_text, chunk_size=1000, length="short", format="paragraph")
+
+    assert cancel_calls >= 1
+
+
+def test_hierarchical_long_60s_cooldown_not_bypassed_at_15s():
+    """Verify a 60s shared cooldown is enforced in full and not bypassed after 15s."""
+    import threading
+    from unittest.mock import MagicMock
+    from app.services.groq_service import _call_groq_chat
+
+    now = [1000.0]
+    sleeps = []
+    api_call_times = []
+
+    def _fake_monotonic():
+        return now[0]
+
+    def _fake_sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    mock_response = MagicMock()
+    mock_response.choices = [MagicMock(message=MagicMock(content="Post-cooldown summary."))]
+
+    def _fake_create(**kwargs):
+        api_call_times.append(now[0])
+        return mock_response
+
+    mock_client = MagicMock()
+    mock_client.chat.completions.create.side_effect = _fake_create
+
+    state = {"lock": threading.Lock(), "until": 1060.0}
+    with patch("app.services.groq_service.get_groq_client", return_value=mock_client), \
+         patch("time.monotonic", side_effect=_fake_monotonic), \
+         patch("time.sleep", side_effect=_fake_sleep):
+        out = _call_groq_chat(
+            messages=[{"role": "user", "content": "Test 60s cooldown"}],
+            operation="section 1 summarization",
+            rate_limit_state=state
+        )
+
+    assert out == "Post-cooldown summary."
+    assert len(api_call_times) == 1
+    assert api_call_times[0] >= 1060.0
+    assert sum(sleeps) >= 60.0
+
+
+def test_hierarchical_cooldown_sleeps_in_bounded_15s_chunks():
+    """Verify long cooldowns sleep in <=15s intervals until the full deadline expires."""
+    import threading
+    from app.services.groq_service import _wait_for_rate_limit_cooldown
+
+    now = [2000.0]
+    sleeps = []
+
+    def _fake_monotonic():
+        return now[0]
+
+    def _fake_sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    state = {"lock": threading.Lock(), "until": 2047.0}
+    with patch("time.monotonic", side_effect=_fake_monotonic), \
+         patch("time.sleep", side_effect=_fake_sleep):
+        _wait_for_rate_limit_cooldown(state, "section 3 summarization")
+
+    assert len(sleeps) == 4
+    assert all(0.0 < s <= 15.0 for s in sleeps)
+    assert sleeps[:3] == [15.0, 15.0, 15.0]
+    assert sleeps[3] == 2.0
+    assert now[0] >= 2047.0
+
+
+def test_hierarchical_concurrent_workers_respect_shared_cooldown_deadline():
+    """Verify two concurrent workers sharing cooldown state neither call API early nor wake together."""
+    import threading
+    import time
+    from unittest.mock import MagicMock
+    from app.services.groq_service import _call_groq_chat
+
+    deadline = time.monotonic() + 0.30
+    state = {"lock": threading.Lock(), "until": deadline}
+    barrier = threading.Barrier(2)
+    call_records = []
+    rec_lock = threading.Lock()
+
+    def _fake_create(**kwargs):
+        with rec_lock:
+            call_records.append(time.monotonic())
+        resp = MagicMock()
+        resp.choices = [MagicMock(message=MagicMock(content="Concurrent summary."))]
+        return resp
+
+    mock_client = MagicMock()
+    mock_client.chat.completions.create.side_effect = _fake_create
+
+    def _worker(idx):
+        barrier.wait(timeout=5.0)
+        return _call_groq_chat(
+            messages=[{"role": "user", "content": f"Worker {idx}"}],
+            operation=f"section {idx} summarization",
+            rate_limit_state=state
+        )
+
+    with patch("app.services.groq_service.get_groq_client", return_value=mock_client):
+        t1 = threading.Thread(target=_worker, args=(1,))
+        t2 = threading.Thread(target=_worker, args=(2,))
+        t1.start()
+        t2.start()
+        t1.join(timeout=5.0)
+        t2.join(timeout=5.0)
+
+    assert len(call_records) == 2
+    assert all(ts >= deadline for ts in call_records)
+    assert abs(call_records[1] - call_records[0]) >= 0.04
+
+
+def test_hierarchical_short_retry_after_cooldown_preserved():
+    """Verify short Retry-After cooldown on RateLimitError still retries and succeeds cleanly."""
+    import threading
+    from groq import RateLimitError
+    from unittest.mock import MagicMock
+    from app.services.groq_service import _call_groq_chat
+
+    mock_resp = MagicMock()
+    mock_resp.status_code = 429
+    mock_resp.headers = {"retry-after": "0.15"}
+    rate_err = RateLimitError(message="Rate limit exceeded", response=mock_resp, body=None)
+
+    ok_response = MagicMock()
+    ok_response.choices = [MagicMock(message=MagicMock(content="Short retry success."))]
+
+    mock_client = MagicMock()
+    mock_client.chat.completions.create.side_effect = [rate_err, ok_response]
+
+    state = {"lock": threading.Lock(), "until": 0.0}
+    with patch("app.services.groq_service.get_groq_client", return_value=mock_client):
+        out = _call_groq_chat(
+            messages=[{"role": "user", "content": "Short retry"}],
+            operation="section 1 summarization",
+            rate_limit_state=state
+        )
+
+    assert out == "Short retry success."
+    assert state["until"] > 0.0
+    assert mock_client.chat.completions.create.call_count == 2
+
+
+def test_hierarchical_expired_cooldown_and_next_wakeup_do_not_delay_call():
+    """Verify expired until and next_wakeup state do not delay subsequent independent calls."""
+    import threading
+    from app.services.groq_service import _wait_for_rate_limit_cooldown
+
+    now = [1000.0]
+    state = {"lock": threading.Lock(), "until": 990.0, "next_wakeup": 995.0}
+
+    with patch("time.monotonic", side_effect=lambda: now[0]), \
+         patch("time.sleep") as mock_sleep:
+        _wait_for_rate_limit_cooldown(state, "section 4 summarization")
+
+    assert mock_sleep.call_count == 0
+    assert state["next_wakeup"] == 0.0
+

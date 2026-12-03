@@ -1,0 +1,30 @@
+AI SUMMARIZER — HIERARCHICAL SUMMARIZATION RATE-LIMIT HARDENING REVIEW
+Date: 2026-11-25
+
+1. OBSERVED FAILURE
+- Input: 17.6 KB document (ARCHITECTURE_OVERVIEW.md) with default chunk_size=2000 produced 16 chunks.
+- Behavior before hardening: POST /summarize-hierarchical returned HTTP 500 after Groq RateLimitError exhausted 3 retries on sections 10, 13, 14, and 16.
+- Smaller 2.1 KB 2-section document succeeded cleanly.
+
+2. ROOT CAUSE ANALYSIS (backend/app/services/groq_service.py)
+- hierarchical_summarize() dispatched Map chunk summarization using ThreadPoolExecutor(max_workers=min(4, total_chunks)).
+- Up to 4 worker threads called _call_groq_chat() simultaneously with no shared cooldown or concurrency pacing.
+- When Groq returned HTTP 429 (RateLimitError), each worker thread retried independently with exponential backoff (1.5s -> 3.0s) or Retry-After, causing synchronized retry bursts across threads.
+- On an unrecoverable error in as_completed(futures), remaining queued futures in the executor were not cancelled.
+
+3. HARDENING CHANGES APPLIED
+- File: backend/app/services/groq_service.py
+  a) Bounded Map-phase concurrency: reduced default max_workers from 4 to 2 (configurable via HIERARCHICAL_MAX_WORKERS, clamped 1..4).
+  b) Per-run shared rate-limit cooldown: hierarchical_summarize() creates a thread-safe rate_limit_state = {"lock": threading.Lock(), "until": 0.0} passed through summarize_chunk() to _call_groq_chat(). When any worker hits RateLimitError, it updates rate_limit_state["until"] = max(until, now + sleep_time); other workers entering attempt 1 pace themselves until the cooldown expires (capped at 15.0s).
+  c) Pending future cancellation: wrapped as_completed(futures) in try/except so remaining pending futures are cancelled immediately on failure.
+  d) Preserved existing sanitized RuntimeError mapping ("Groq API rate limit reached during ...") and finally-block temporary file cleanup in summarize_hierarchical_endpoint().
+
+4. REGRESSION TESTS ADDED (tests/test_advanced_features.py)
+- test_hierarchical_small_single_chunk_fast_path: 1-chunk fast path returns 200.
+- test_hierarchical_large_multichunk_bounded_concurrency: 12-section document verifies peak concurrent _call_groq_chat calls <= 2.
+- test_hierarchical_simulated_rate_limit_error_propagates_sanitized: simulated 429 RateLimitError with secret-like string returns HTTP 500 with sanitized message (no gsk_ leaked) and verifies UPLOAD_DIR cleanup.
+- test_hierarchical_cooldown_paces_on_rate_limit_state: verifies active rate_limit_state paces worker calls.
+
+5. VERIFICATION RESULTS
+- Full pytest suite in Linux container (ai-summarizer-backend): 139 passed, 0 failed, 2 warnings in 3.51s.
+- Note: Mocked tests validate concurrency bounds, cooldown pacing, sanitization, and cleanup; live Groq TPM/RPM limits still depend on the account tier and total document token volume.

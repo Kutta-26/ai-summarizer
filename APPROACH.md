@@ -76,7 +76,7 @@ flowchart TB
 
 ### D. Hierarchical Map-Reduce Engine
 1. **Map Step**: A structure-aware chunking algorithm partitions text along headings, chapter markers, and paragraphs into target-sized chunks (500–20,000 chars) with configurable overlap.
-2. **Concurrent Chunk Processing**: Section chunks are dispatched concurrently using a bounded `ThreadPoolExecutor(max_workers=4)`, reducing end-to-end processing latency by up to 65% while maintaining strict deterministic section sequence ordering.
+2. **Concurrent Chunk Processing**: Section chunks are dispatched concurrently using a bounded `ThreadPoolExecutor` configured via `HIERARCHICAL_MAX_WORKERS` (defaulting to `2`, clamped `1–4`) with a shared per-run rate-limit cooldown gate, reducing end-to-end latency while mitigating concurrent 429 bursts and preserving strict section sequence ordering.
 3. **Reduce Step**: Section summaries (or intermediate batches for huge documents) are synthesized into a cohesive master overview matching the requested length and format.
 
 ---
@@ -123,7 +123,7 @@ flowchart TD
 ## 7. CI/CD & Automated Quality Pipeline
 
 - **Automated GitHub Actions (`.github/workflows/ci.yml`)**:
-  - **Backend Quality Job**: Validates Python 3.11 on `ubuntu-latest`, installs FFmpeg, and executes the 32-test regression suite.
+  - **Backend Quality Job**: Validates Python 3.11 on `ubuntu-latest`, installs FFmpeg, and executes the 55-test regression suite (`tests/test_suite.py --ci`).
   - **Deterministic CI Mode**: Tests run with mocked LLM provider (`--ci`), eliminating external rate limits, costs, and token exposure in CI runners.
   - **Frontend Quality Job**: Verifies clean production bundling with `npm ci` and `npm run build` under Node.js 20 (0 errors, 0 warnings).
   - **Security Audit Job**: Scans tracked files with `git ls-files` to enforce that zero `.env`, `.pem`, `.key`, or build artifacts enter version control.
@@ -138,7 +138,7 @@ flowchart TD
   - Keeps 10-20 persistent keep-alive connections alive, eliminating repetitive TCP/TLS handshake latency on batch and parallel requests.
 - **Request Latency Middleware & Observability**:
   - Every HTTP interaction records high-resolution wall-clock duration (`time.perf_counter()`).
-  - Responses automatically attach `X-Process-Time` (e.g. `0.0016s`), offering transparent client-side and APM visibility.
+  - Responses automatically attach `X-Process-Time` (e.g. `0.0016s`) and `X-Request-ID`, offering transparent client-side and APM visibility.
   - Structured logging across `ai_summarizer.http`, `ai_summarizer.media`, and `ai_summarizer.groq` traces execution milestones while guaranteeing zero credential or document content leakage.
 
 ---

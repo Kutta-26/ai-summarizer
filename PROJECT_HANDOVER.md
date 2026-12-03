@@ -1,8 +1,8 @@
 # AI Summarizer — Project Handover & Release Validation
 
 **Document Version:** 1.0.0
-**Release Target:** v1.0 Production Release
-**Release Checkpoint Commit:** `8401532`
+**Release Target:** v1.0 Internship Release Candidate
+**Release Checkpoint Commit:** `2c61275`
 **Date:** November 2026
 **Audience:** Development, QA, Operations, and Maintenance Teams
 
@@ -78,8 +78,8 @@ flowchart TD
 
 - **Git Repository:** `https://github.com/Kutta-26/ai-summarizer`
 - **Active Branch:** `main`
-- **Baseline Checkpoint Commit:** `8401532` (`security(release): audit production configuration and harden verified gaps`)
-- **Working Tree State:** Clean, all tests passing.
+- **Baseline Checkpoint Commit:** `2c61275` (`docs(release): finalize project validation and handover`)
+- **Working Tree State:** Local uncommitted hardening (`groq_service.py`, `test_advanced_features.py`) and submission documentation/evidence updates on top of `2c61275`.
 
 ---
 
@@ -155,8 +155,10 @@ docker compose stop
 | `MAX_FILE_SIZE` | No | `10485760` (10 MB) | Maximum upload file limit in bytes |
 | `REQUEST_TIMEOUT` | No | `60.0` | HTTP request timeout to Groq API in seconds |
 | `WHISPER_MODEL_SIZE` | No | `small` | faster-whisper speech recognition model size |
-| `WHISPER_CACHE_DIR` | No | *System default* | HuggingFace model cache directory override |
-| `CORS_ORIGINS` | No | `http://localhost:5173,...` | Comma-separated list of allowed web origins |
+| `WHISPER_CACHE_DIR` | No | *System default* (`None`; `/root/.cache/huggingface/hub` in Docker) | HuggingFace model cache directory override |
+| `HIERARCHICAL_MAX_WORKERS` | No | `2` (valid range `1–4`) | Concurrent Map-phase worker threads for hierarchical summarization |
+| `LOG_LEVEL` | No | `INFO` | Backend structured logger verbosity level |
+| `CORS_ORIGINS` | No | `http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000` | Comma-separated list of allowed web origins |
 | `VITE_API_BASE_URL` | No | `http://127.0.0.1:8000` | Backend API base URL consumed by Vite frontend |
 
 ---
@@ -167,21 +169,23 @@ docker compose stop
 
 | Test Suite | Command | Total | Passed | Failed | Skipped | Duration |
 |:---|:---|---:|---:|---:|---:|---:|
-| **Pytest Backend Unit Tests** | `.\.venv\Scripts\python.exe -m pytest` | 135 | 135 | 0 | 0 | 3.63s |
-| **CI Regression Test Suite** | `.\.venv\Scripts\python.exe tests\test_suite.py --ci` | 55 | 55 | 0 | 0 | 20.6s |
-| **Frontend Playwright E2E** | `npm --prefix frontend run test:e2e` | 11 | 10 | 0 | 1 | 24.0s |
-| **Frontend Vite Production Build** | `npm --prefix frontend run build` | 1844 modules | 0 errors | 0 errors | 0 | 2.57s |
+| **Pytest Backend Unit Tests (Mocked/Offline)** | `pytest` (Linux container) | 149 | 149 | 0 | 0 | ~5.9s |
+| **CI Regression Test Suite (Mocked/Offline)** | `python tests/test_suite.py --ci` (Linux container) | 55 | 55 | 0 | 0 | ~20.6s |
+| **Frontend Playwright E2E (Mocked + 1 Live Gated)** | `npm --prefix frontend run test:e2e` | 11 | 10 | 0 | 1 | ~19.8s |
+| **Frontend Vite Production Build** | `npm --prefix frontend run build` | 1844 modules | 0 errors | 0 errors | 0 | ~3.0s |
 
-*Note on Skipped Test:* `live-summarizer.spec.js` is deliberately skipped in local offline test runs when `LIVE_E2E` is not set to `true`, preventing unintended token spend during standard CI runs.
+*Note on Test Modes & Windows Restriction:* The 149-test `pytest` suite, 55-test `--ci` suite, and 10 passing Playwright tests use mocked LLM/Whisper responses (historical Day 15 baseline was 135 pytest tests). Live Groq/Whisper behavior is verified separately via live API/UI runs. On Windows hosts where Application Control blocks `.venv\Lib\site-packages\pymupdf\_mupdf.pyd` or `ffmpeg.exe`, native `.venv` runs may be blocked and should be executed inside the Linux Docker container.
 
 ---
 
 ## 9. Known Limitations
 
 1. **YouTube Subtitle Dependency:** The `/summarize-youtube` endpoint relies on publicly accessible captions/transcripts. Videos without subtitles, restricted content, or geoblocked videos will return HTTP 400.
-2. **Audio File Size and CPU Inference:** Video and audio files larger than 10 MB or containing extensive speech can take 15–45 seconds to transcribe on CPU-only instances. High-volume production deployments should leverage GPU acceleration (`device="cuda"`).
+2. **Audio File Size and CPU Inference:** Video and audio files up to the 10 MB limit containing extensive speech can take 15–45 seconds to transcribe on CPU-only instances (files exceeding 10 MB are rejected with HTTP 413). High-volume production deployments should leverage GPU acceleration (`device="cuda"`).
 3. **Single-Pass Context Window:** Single-document summarization (`/summarize`) enforces a strict 60,000 character limit (~15,000 words). Documents exceeding this limit must use the Map-Reduce `/summarize-hierarchical` endpoint.
-4. **Local Network Docker Access:** In local development on Windows, containers bind to `127.0.0.1`. When running in sandboxed or isolated enterprise network environments, loopback permissions must be appropriately configured.
+4. **Docker Security & Network Binding:** `docker-compose.yml` binds ports `8000:8000` and `3000:80` on `0.0.0.0` (all interfaces) by default, and `backend/Dockerfile` runs as `root` (`uid=0`). For shared/production deployments, bind ports to `127.0.0.1` and configure a non-root container `USER`.
+5. **Groq Quota on Large Hierarchical Documents:** Even with `HIERARCHICAL_MAX_WORKERS=2` and shared cooldown pacing, a live 16-chunk hierarchical run (`ARCHITECTURE_OVERVIEW.md`, `chunk_size=2000`) hit Groq `429 RateLimitError` at section 12 (`HTTP 500`, `39.79s`) due to account TPM/RPM tier limits.
+6. **Windows Native Testing Restriction:** Windows Application Control policies can block `.venv\Lib\site-packages\pymupdf\_mupdf.pyd`, preventing native `.venv` `pytest` and `test_suite.py --ci` execution (verified passing inside the Linux Docker container instead).
 
 ---
 

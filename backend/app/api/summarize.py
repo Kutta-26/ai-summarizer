@@ -1182,7 +1182,7 @@ def update_summary_endpoint(
         "Summarize large documents using a high-throughput parallelized Map-Reduce architecture.\n\n"
         "### Processing Pipeline:\n"
         "1. **Semantic Partitioning (Map)**: Splits document text along heading, chapter, and paragraph boundaries into target chunks (500–20,000 characters).\n"
-        "2. **Parallel Section Synthesis**: Dispatches chunk summarization concurrently across worker threads (`ThreadPoolExecutor(max_workers=4)`).\n"
+        "2. **Parallel Section Synthesis**: Dispatches chunk summarization concurrently across worker threads (`ThreadPoolExecutor`, `HIERARCHICAL_MAX_WORKERS` defaulting to `2` and clamped `1–4`) with shared per-run rate-limit cooldown pacing.\n"
         "3. **Master Synthesis (Reduce)**: Aggregates individual section summaries into a cohesive, structured final master summary.\n\n"
         "### Returns:\n"
         "- `final_summary`: Comprehensive synthesis covering all sections.\n"
@@ -1460,11 +1460,12 @@ def check_faithfulness_endpoint(
             status_code=400,
             detail=str(e)
         ) from e
-    except Exception as e:
+    except Exception:
+        logger.exception("Faithfulness verification failed due to an unexpected internal error")
         raise HTTPException(
             status_code=500,
-            detail=f"Faithfulness verification failed: {str(e)}"
-        ) from e
+            detail="Faithfulness verification failed due to an internal server error."
+        )
     finally:
         if file_path and os.path.exists(file_path):
             os.remove(file_path)
@@ -1562,11 +1563,12 @@ def check_contradictions_endpoint(
             status_code=400,
             detail=str(e)
         ) from e
-    except Exception as e:
+    except Exception:
+        logger.exception("Contradiction detection failed due to an unexpected internal error")
         raise HTTPException(
             status_code=500,
-            detail=f"Contradiction detection failed: {str(e)}"
-        ) from e
+            detail="Contradiction detection failed due to an internal server error."
+        )
     finally:
         if file_path and os.path.exists(file_path):
             os.remove(file_path)

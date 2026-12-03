@@ -1,0 +1,3 @@
+﻿NAME                     IMAGE                    COMMAND                  SERVICE    CREATED      STATUS                    PORTS
+ai-summarizer-backend    ai-summarizer-backend    "uvicorn main:app --…"   backend    6 days ago   Up 18 minutes (healthy)   0.0.0.0:8000->8000/tcp, [::]:8000->8000/tcp
+ai-summarizer-frontend   ai-summarizer-frontend   "/docker-entrypoint.…"   frontend   6 days ago   Up 18 minutes (healthy)   0.0.0.0:3000->80/tcp, [::]:3000->80/tcp

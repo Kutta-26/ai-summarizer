@@ -98,9 +98,10 @@ python -m venv .venv
 # Install dependencies
 pip install -r backend/requirements.txt
 
-# Configure environment variables
-Copy-Item backend\.env.example backend\.env
-# Edit backend\.env and add your valid GROQ_API_KEY
+# Configure environment variables (root .env is loaded first and used by Docker Compose)
+Copy-Item .env.example .env
+# Or for backend-only local runs: Copy-Item backend\.env.example backend\.env
+# Edit .env and add your valid GROQ_API_KEY
 ```
 
 ### 3. Frontend Setup
@@ -165,7 +166,7 @@ The FastAPI backend exposes high-performance REST endpoints documented natively 
 - **Local Base URL**: `http://127.0.0.1:8000`
 - **Interactive Swagger UI**: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
 - **OpenAPI 3.0.3 Specification**: [http://127.0.0.1:8000/openapi.json](http://127.0.0.1:8000/openapi.json)
-- **Observability**: Every response includes an `X-Process-Time` execution latency header (e.g. `0.0016s`).
+- **Observability**: Every response includes an `X-Process-Time` execution latency header (e.g. `0.0016s`) and an `X-Request-ID` correlation header.
 
 ---
 
@@ -180,11 +181,11 @@ The FastAPI backend exposes high-performance REST endpoints documented natively 
 | **Document Summarization** | `/summarize-hierarchical` | `POST` | `file`, `chunk_size`, `length`, `format`, `executive` | `multipart/form-data` | Map-Reduce hierarchical long-document summarization |
 | **Analysis & Extraction** | `/key-points` | `POST` | `file`, `number_of_points` | `multipart/form-data` | Salient takeaway extraction (1–20 points) |
 | **Analysis & Extraction** | `/compare` | `POST` | `file_a`, `file_b` | `multipart/form-data` | Side-by-side comparative analysis of two documents |
-| **Analysis & Extraction** | `/update-summary` | `POST` | `previous_summary`, `current_text` | `application/x-www-form-urlencoded` | Delta change detection (new, changed, removed info) |
-| **Analysis & Extraction** | `/check-faithfulness` | `POST` | `source_text`, `summary_text`, `file` | `multipart/form-data` | Check if summary claims are supported by the source |
-| **Analysis & Extraction** | `/check-contradictions` | `POST` | `source_text`, `summary_text`, `file` | `multipart/form-data` | Detect numerical, percentage, temporal, and factual conflicts |
+| **Analysis & Extraction** | `/update-summary` | `POST` | `previous_summary`, `current_text` | `application/x-www-form-urlencoded` or `multipart/form-data` | Delta change detection (new, changed, removed info) |
+| **Analysis & Extraction** | `/check-faithfulness` | `POST` | `source_text`, `summary_text`, `file`, `use_llm` | `multipart/form-data` | Check if summary claims are supported by the source |
+| **Analysis & Extraction** | `/check-contradictions` | `POST` | `source_text`, `summary_text`, `file`, `use_llm` | `multipart/form-data` | Detect numerical, percentage, temporal, and factual conflicts |
 | **Media & Video** | `/summarize-media` | `POST` | `file`, `length`, `format`, `executive` | `multipart/form-data` | Audio/video transcription (Whisper) & summarization |
-| **Media & Video** | `/summarize-youtube` | `POST` | `url`, `length`, `format`, `executive` | `application/x-www-form-urlencoded` | Direct YouTube transcript extraction & summarization |
+| **Media & Video** | `/summarize-youtube` | `POST` | `url`, `length`, `format`, `executive` | `application/x-www-form-urlencoded` or `multipart/form-data` | Direct YouTube transcript extraction & summarization |
 
 ---
 
@@ -303,19 +304,19 @@ curl -X POST "http://127.0.0.1:8000/summarize-youtube" \
 
 ---
 
-## 🛡 Production Readiness, Observability & Performance
+## 🛡 Security, Observability & Performance
 
 - **Zero Hardcoded Secrets**: Secrets and API tokens are loaded strictly via environment variables (`.env`) which are git-ignored.
 - **Structured Observability & Metrics**:
-  - Request timing middleware logs execution latency for every endpoint (`ai_summarizer.http`).
-  - Standardized `X-Process-Time` HTTP response header injected on every request.
+  - Request timing and correlation middleware logs execution latency and `X-Request-ID` for every endpoint (`ai_summarizer.http`).
+  - Standardized `X-Process-Time` and `X-Request-ID` HTTP response headers injected on every request.
   - Stage-level timing logs for FFmpeg extraction, faster-whisper transcription, and Map-Reduce chunks.
   - Safe logging guarantee: API keys, authorization headers, and raw document contents are strictly redacted and never logged.
 - **Enterprise SSL & Connection Pooling**:
   - `httpx.Client` connection pool with system certificate store integration (`ssl.create_default_context()`) guarantees flawless TLS resolution on Windows enterprise environments, macOS, and Linux/Docker.
   - Persistent keep-alive connections eliminate TCP/TLS handshake overhead across repeated requests.
 - **Resilient Media Pipeline**: Local `faster-whisper` model is lazy-loaded on first request. Audio extraction and fallback decoding operate natively via FFmpeg CLI, eliminating startup crashes on systems with Windows Smart App Control or AppLocker policies.
-- **High-Performance Map-Reduce Engine**: The Hierarchical Summarizer parallelizes section chunk processing using a bounded `ThreadPoolExecutor(max_workers=4)`, cutting multi-chunk document summarization latency by up to 65% while preserving strict section ordering.
+- **Bounded Map-Reduce Engine**: The Hierarchical Summarizer parallelizes section chunk processing using a bounded `ThreadPoolExecutor` (`HIERARCHICAL_MAX_WORKERS`, defaulting to `2` and clamped `1..4`) with a shared per-run rate-limit cooldown gate, reducing multi-chunk latency while mitigating concurrent Groq 429 bursts.
 - **Configurable CORS Security**: Production and development CORS origins are isolated and configurable via the `CORS_ORIGINS` environment variable.
 - **Standardized Storage & Automated Cleanup**: Uploaded files reside in a dedicated `backend/uploads` directory. Temporary files are unlinked in `finally` blocks, and orphaned files older than 1 hour are automatically pruned on server startup.
 - **Instant Client-Side Validation**: File extension and 10 MB size limits are validated immediately on drag-and-drop or file selection. Duplicate submissions are prevented across all tabs via `isLoading` idempotency locks.
@@ -326,7 +327,7 @@ curl -X POST "http://127.0.0.1:8000/summarize-youtube" \
 ## 🔄 CI/CD & Automated Quality Pipeline
 
 The repository includes an enterprise-grade GitHub Actions CI/CD workflow (`.github/workflows/ci.yml`) triggered on pushes and pull requests:
-- **Backend Quality**: Sets up Python 3.11, installs FFmpeg and dependencies, executes the deterministic 32-test regression suite.
+- **Backend Quality**: Sets up Python 3.11, installs FFmpeg and dependencies, executes the deterministic 55-test regression suite (`tests/test_suite.py --ci`).
 - **Frontend Quality**: Sets up Node.js 20, installs dependencies with `npm ci`, verifies Vite production build with 0 errors and 0 warnings.
 - **Security Audit**: Scans tracked files to guarantee no secrets, credentials, `.env` files, or virtual environments are committed.
 
@@ -336,12 +337,12 @@ The repository includes an enterprise-grade GitHub Actions CI/CD workflow (`.git
 
 The platform features comprehensive test automation spanning backend unit tests, end-to-end regression suites, and Playwright browser tests:
 
-### 1. Backend Pytest Unit Test Suite (135 Tests)
+### 1. Backend Pytest Unit Test Suite (149 Tests, Mocked/Offline)
 Executes across all modules (core summarization, advanced features, importance scoring, redundancy filtering, faithfulness verification, contradiction detection, API reliability, regression coverage, and security hardening):
 ```powershell
 .\.venv\Scripts\python.exe -m pytest
 ```
-**Results**: `135 passed in 3.63s (100% success rate)`.
+**Results**: `149 passed` (verified both in Linux `ai-summarizer-backend` container and natively in Windows `.venv`; historical Day 15 baseline was 135 tests). *Note: On Windows hosts where Application Control blocks `pymupdf\_mupdf.pyd` or `ffmpeg.exe`, run inside the Linux Docker container instead.*
 
 ### 2. CI Regression Test Suite (55 Tests)
 Runs deterministic end-to-end endpoint tests without external network or API key dependencies:
@@ -380,7 +381,7 @@ Build output is generated cleanly into `frontend/dist/` (0 errors, 0 warnings, 1
 | Issue / Symptom | Root Cause | Solution |
 |:---|:---|:---|
 | `ffmpeg: command not found` or `FileNotFoundError: ffmpeg` | FFmpeg CLI is not installed or not in system `PATH` | Install FFmpeg via Chocolatey (`choco install ffmpeg`), winget (`winget install Gyan.FFmpeg`), or package manager, then verify with `ffmpeg -version`. |
-| `GROQ_API_KEY is not configured` (HTTP 500) | Missing or unpopulated `.env` file | Copy `backend/.env.example` to `backend/.env` and supply your Groq API key from [console.groq.com](https://console.groq.com). |
+| `GROQ_API_KEY is not configured` (HTTP 500) | Missing or unpopulated `.env` file | Copy `.env.example` to `.env` (or `backend/.env.example` to `backend/.env`) and supply your Groq API key from [console.groq.com](https://console.groq.com). |
 | Port 8000 or 3000 already in use (`EADDRINUSE` / `Errno 10048`) | Existing Docker container or background uvicorn/node process | Stop conflicting processes, or run `docker compose down`, or change port bindings in `.env` / `docker-compose.yml`. |
 | `No transcript available for this video` (HTTP 400) | YouTube video does not have subtitles or is private/region-restricted | Verify the video has accessible English or auto-generated captions on YouTube. |
 | TestClient hang on loopback socket in Windows sandbox | Windows sandbox blocking loopback network socket binding | Run tests with elevated network permissions (`BypassSandbox: true` in Antigravity) or set `LIVE_E2E="false"` for offline testing. |

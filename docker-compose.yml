@@ -14,6 +14,8 @@ services:
       - REQUEST_TIMEOUT=${REQUEST_TIMEOUT:-60.0}
       - WHISPER_MODEL_SIZE=${WHISPER_MODEL_SIZE:-small}
       - WHISPER_CACHE_DIR=${WHISPER_CACHE_DIR:-/root/.cache/huggingface/hub}
+      - HIERARCHICAL_MAX_WORKERS=${HIERARCHICAL_MAX_WORKERS:-2}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173,http://localhost
     volumes:
       - backend_uploads:/app/uploads

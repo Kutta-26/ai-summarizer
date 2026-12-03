@@ -146,3 +146,43 @@ def test_missing_groq_api_key_fails_safely():
             groq_service._client = None
             groq_service.get_groq_client()
         assert "GROQ_API_KEY is not configured" in str(excinfo.value)
+
+
+def test_check_faithfulness_masks_unexpected_exception_details():
+    """Verify /check-faithfulness returns generic 500 error without leaking internal exception details."""
+    with patch(
+        "app.api.summarize.check_faithfulness",
+        side_effect=RuntimeError("Internal failure at D:\\Secret\\Path\\model.bin with token_xyz")
+    ):
+        resp = client.post(
+            "/check-faithfulness",
+            data={
+                "summary_text": "Revenue increased by 10%.",
+                "source_text": "Revenue increased by 10% in Q1."
+            }
+        )
+    assert resp.status_code == 500
+    detail = resp.json()["detail"]
+    assert detail == "Faithfulness verification failed due to an internal server error."
+    assert "D:\\Secret\\Path" not in detail
+    assert "token_xyz" not in detail
+
+
+def test_check_contradictions_masks_unexpected_exception_details():
+    """Verify /check-contradictions returns generic 500 error without leaking internal exception details."""
+    with patch(
+        "app.api.summarize.check_contradictions",
+        side_effect=RuntimeError("Internal failure at /var/private/db_key_123")
+    ):
+        resp = client.post(
+            "/check-contradictions",
+            data={
+                "summary_text": "Revenue increased by 10%.",
+                "source_text": "Revenue increased by 10% in Q1."
+            }
+        )
+    assert resp.status_code == 500
+    detail = resp.json()["detail"]
+    assert detail == "Contradiction detection failed due to an internal server error."
+    assert "/var/private" not in detail
+    assert "db_key_123" not in detail

@@ -1,5 +1,7 @@
 import os
 import re
+import random
+import threading
 import concurrent.futures
 
 from pathlib import Path
@@ -209,11 +211,70 @@ def _handle_groq_exception(e: Exception, operation: str = "operation") -> Runtim
     )
 
 
+_MAX_COOLDOWN_WAIT_SECONDS = 15.0
+
+
+def _get_hierarchical_max_workers() -> int:
+    """Parse and clamp HIERARCHICAL_MAX_WORKERS to [1, 4], defaulting to 2."""
+    raw_val = os.getenv("HIERARCHICAL_MAX_WORKERS", "2")
+    try:
+        parsed = int(raw_val)
+    except (TypeError, ValueError):
+        logger.warning(
+            f"Invalid HIERARCHICAL_MAX_WORKERS='{raw_val}'; defaulting to 2"
+        )
+        return 2
+    return max(1, min(4, parsed))
+
+
+def _wait_for_rate_limit_cooldown(rate_limit_state: dict, operation: str) -> None:
+    """Wait until the shared rate-limit cooldown deadline expires, in <=15s chunks."""
+    if rate_limit_state is None:
+        return
+
+    my_deadline = None
+    while True:
+        now = time.monotonic()
+        with rate_limit_state["lock"]:
+            cooldown_until = rate_limit_state.get("until", 0.0)
+            if cooldown_until <= now and (my_deadline is None or my_deadline <= now):
+                if rate_limit_state.get("next_wakeup", 0.0) <= now:
+                    rate_limit_state["next_wakeup"] = 0.0
+                return
+
+            if my_deadline is None:
+                next_wakeup = rate_limit_state.get("next_wakeup", 0.0)
+                if next_wakeup >= cooldown_until and next_wakeup > now:
+                    # Stagger subsequent concurrent workers slightly after previous wakeup
+                    my_deadline = next_wakeup + random.uniform(0.05, 0.25)
+                else:
+                    my_deadline = cooldown_until
+                rate_limit_state["next_wakeup"] = my_deadline
+            elif cooldown_until > my_deadline:
+                # Another worker extended the shared cooldown; push our deadline past it
+                my_deadline = cooldown_until + random.uniform(0.05, 0.25)
+                rate_limit_state["next_wakeup"] = max(
+                    rate_limit_state.get("next_wakeup", 0.0),
+                    my_deadline
+                )
+
+            wait_s = min(my_deadline - now, _MAX_COOLDOWN_WAIT_SECONDS)
+
+        if wait_s <= 0.0:
+            return
+
+        logger.info(
+            f"Pacing LLM call for operation='{operation}' by {wait_s:.2f}s due to active rate-limit cooldown"
+        )
+        time.sleep(wait_s)
+
+
 def _call_groq_chat(
     messages: list[dict],
     temperature: float = 0.2,
     operation: str = "operation",
-    response_format: dict = None
+    response_format: dict = None,
+    rate_limit_state: dict = None
 ) -> str:
     """
     Executes a Groq chat completion with bounded exponential backoff for transient failures
@@ -229,6 +290,9 @@ def _call_groq_chat(
     )
 
     for attempt in range(1, max_attempts + 1):
+        # Respect shared rate-limit cooldown before every attempt
+        _wait_for_rate_limit_cooldown(rate_limit_state, operation)
+
         call_start = time.perf_counter()
         try:
             groq_client = get_groq_client()
@@ -261,6 +325,14 @@ def _call_groq_chat(
 
         except Exception as e:
             call_duration_ms = (time.perf_counter() - call_start) * 1000.0
+            if isinstance(e, RateLimitError) and rate_limit_state is not None:
+                cooldown_s = _get_retry_after(e, delay)
+                with rate_limit_state["lock"]:
+                    rate_limit_state["until"] = max(
+                        rate_limit_state.get("until", 0.0),
+                        time.monotonic() + cooldown_s
+                    )
+
             if _is_retryable_error(e) and attempt < max_attempts:
                 sleep_time = _get_retry_after(e, delay)
                 logger.warning(
@@ -1083,7 +1155,8 @@ def chunk_text(
 def summarize_chunk(
     chunk: str,
     chunk_index: int,
-    total_chunks: int
+    total_chunks: int,
+    rate_limit_state: dict = None
 ) -> str:
     """
     Summarize a single document section/chunk.
@@ -1122,7 +1195,8 @@ SECTION {chunk_index} CONTENT:
     return _call_groq_chat(
         messages=messages,
         temperature=0.2,
-        operation=f"section {chunk_index} summarization"
+        operation=f"section {chunk_index} summarization",
+        rate_limit_state=rate_limit_state
     )
 
 
@@ -1274,6 +1348,7 @@ def hierarchical_summarize(
     # --------------------------------------------------------
     total_chunks = len(chunks)
     section_summaries = [None] * total_chunks
+    rate_limit_state = {"lock": threading.Lock(), "until": 0.0}
 
     def _process_chunk(chunk_idx, chunk_text):
         importance = score_importance(
@@ -1286,14 +1361,16 @@ def hierarchical_summarize(
             "summary": summarize_chunk(
                 chunk=chunk_text,
                 chunk_index=chunk_idx,
-                total_chunks=total_chunks
+                total_chunks=total_chunks,
+                rate_limit_state=rate_limit_state
             ),
             "importance_score": importance["score"],
             "importance_reason": importance["reason"],
             "importance_signals": importance["signals"]
         }
 
-    max_workers = min(4, total_chunks)
+    configured_workers = _get_hierarchical_max_workers()
+    max_workers = min(configured_workers, total_chunks)
     start_hierarchical = time.perf_counter()
     logger.info(f"Starting hierarchical Map-Reduce ({total_chunks} chunks, max_workers={max_workers})")
 
@@ -1302,9 +1379,14 @@ def hierarchical_summarize(
             executor.submit(_process_chunk, idx, chunk): idx
             for idx, chunk in enumerate(chunks, start=1)
         }
-        for future in concurrent.futures.as_completed(futures):
-            idx = futures[future]
-            section_summaries[idx - 1] = future.result()
+        try:
+            for future in concurrent.futures.as_completed(futures):
+                idx = futures[future]
+                section_summaries[idx - 1] = future.result()
+        except Exception:
+            for f in futures:
+                f.cancel()
+            raise
 
     map_elapsed = time.perf_counter() - start_hierarchical
     logger.info(f"Hierarchical Map phase completed in {map_elapsed * 1000.0:.1f}ms ({total_chunks} sections)")

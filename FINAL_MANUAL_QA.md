@@ -1,4 +1,4 @@
-# AI Summarizer â€” Final Manual QA Test Plan & Execution Matrix
+# AI Summarizer — Final Manual QA Test Plan & Execution Matrix
 
 This document provides a systematic manual QA protocol for the **AI Summarizer** web application and REST API. It is designed for release verification prior to production sign-off.
 

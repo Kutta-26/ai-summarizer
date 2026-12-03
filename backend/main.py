@@ -61,7 +61,7 @@ AI Summarizer is a production-grade multi-modal document, audio, video, and YouT
 ---
 
 ## ⏱ Observability
-Every HTTP response returns an execution latency header: `X-Process-Time`.
+Every HTTP response returns an execution latency header (`X-Process-Time`) and a request correlation header (`X-Request-ID`).
 """
 
 # ============================================================

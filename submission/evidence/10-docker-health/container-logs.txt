@@ -1,0 +1,40 @@
+﻿ai-summarizer-backend   | [2026-11-25 07:04:56] [INFO] [ai_summarizer.http]: [4ebbac20] GET /health -> 200 (1.6ms)
+ai-summarizer-backend   | INFO:     127.0.0.1:41518 - "GET /health HTTP/1.1" 200 OK
+ai-summarizer-frontend  | 127.0.0.1 - - [25/Nov/2026:07:01:25 +0000] "GET / HTTP/1.1" 200 806 "-" "Wget" "-"
+ai-summarizer-backend   | [2026-11-25 07:05:26] [INFO] [ai_summarizer.http]: [29644693] GET /health -> 200 (1.8ms)
+ai-summarizer-frontend  | 127.0.0.1 - - [25/Nov/2026:07:01:55 +0000] "GET / HTTP/1.1" 200 806 "-" "Wget" "-"
+ai-summarizer-frontend  | 127.0.0.1 - - [25/Nov/2026:07:02:25 +0000] "GET / HTTP/1.1" 200 806 "-" "Wget" "-"
+ai-summarizer-backend   | INFO:     127.0.0.1:54610 - "GET /health HTTP/1.1" 200 OK
+ai-summarizer-backend   | [2026-11-25 07:05:56] [INFO] [ai_summarizer.http]: [bda405e1] GET /health -> 200 (1.3ms)
+ai-summarizer-frontend  | 127.0.0.1 - - [25/Nov/2026:07:02:55 +0000] "GET / HTTP/1.1" 200 806 "-" "Wget" "-"
+ai-summarizer-backend   | INFO:     127.0.0.1:48200 - "GET /health HTTP/1.1" 200 OK
+ai-summarizer-backend   | [2026-11-25 07:06:27] [INFO] [ai_summarizer.http]: [8e954be9] GET /health -> 200 (2.0ms)
+ai-summarizer-backend   | INFO:     127.0.0.1:44618 - "GET /health HTTP/1.1" 200 OK
+ai-summarizer-frontend  | 172.18.0.1 - - [25/Nov/2026:07:03:23 +0000] "GET / HTTP/1.1" 200 806 "-" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.8078.4 Safari/537.36" "-"
+ai-summarizer-backend   | [2026-11-25 07:06:57] [INFO] [ai_summarizer.http]: [e8720130] GET /health -> 200 (1.2ms)
+ai-summarizer-backend   | INFO:     127.0.0.1:46380 - "GET /health HTTP/1.1" 200 OK
+ai-summarizer-frontend  | 172.18.0.1 - - [25/Nov/2026:07:03:23 +0000] "GET /assets/index-CA0HXFog.css HTTP/1.1" 200 4778 "http://localhost:3000/" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.8078.4 Safari/537.36" "-"
+ai-summarizer-backend   | [2026-11-25 07:07:04] [INFO] [ai_summarizer.http]: [b1c971d6] GET /health -> 200 (2.1ms)
+ai-summarizer-frontend  | 172.18.0.1 - - [25/Nov/2026:07:03:23 +0000] "GET /assets/index-B577EqOU.js HTTP/1.1" 200 70537 "http://localhost:3000/" "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.8078.4 Safari/537.36" "-"
+ai-summarizer-backend   | INFO:     172.18.0.1:54830 - "GET /health HTTP/1.1" 200 OK
+ai-summarizer-frontend  | 127.0.0.1 - - [25/Nov/2026:07:03:25 +0000] "GET / HTTP/1.1" 200 806 "-" "Wget" "-"
+ai-summarizer-backend   | [2026-11-25 07:07:27] [INFO] [ai_summarizer.http]: [b84f1c2c] GET /health -> 200 (1.1ms)
+ai-summarizer-frontend  | 127.0.0.1 - - [25/Nov/2026:07:03:55 +0000] "GET / HTTP/1.1" 200 806 "-" "Wget" "-"
+ai-summarizer-backend   | INFO:     127.0.0.1:46210 - "GET /health HTTP/1.1" 200 OK
+ai-summarizer-frontend  | 127.0.0.1 - - [25/Nov/2026:07:04:25 +0000] "GET / HTTP/1.1" 200 806 "-" "Wget" "-"
+ai-summarizer-backend   | [2026-11-25 07:07:57] [INFO] [ai_summarizer.http]: [0ef3f26a] GET /health -> 200 (1.2ms)
+ai-summarizer-backend   | INFO:     127.0.0.1:55894 - "GET /health HTTP/1.1" 200 OK
+ai-summarizer-backend   | [2026-11-25 07:08:27] [INFO] [ai_summarizer.http]: [58534d74] GET /health -> 200 (2.4ms)
+ai-summarizer-backend   | INFO:     127.0.0.1:39594 - "GET /health HTTP/1.1" 200 OK
+ai-summarizer-frontend  | 127.0.0.1 - - [25/Nov/2026:07:04:55 +0000] "GET / HTTP/1.1" 200 806 "-" "Wget" "-"
+ai-summarizer-backend   | [2026-11-25 07:08:55] [INFO] [ai_summarizer.http]: [cefd6c84] GET /health -> 200 (1.5ms)
+ai-summarizer-frontend  | 127.0.0.1 - - [25/Nov/2026:07:05:25 +0000] "GET / HTTP/1.1" 200 806 "-" "Wget" "-"
+ai-summarizer-backend   | INFO:     172.18.0.1:53054 - "GET /health HTTP/1.1" 200 OK
+ai-summarizer-frontend  | 127.0.0.1 - - [25/Nov/2026:07:05:55 +0000] "GET / HTTP/1.1" 200 806 "-" "Wget" "-"
+ai-summarizer-frontend  | 127.0.0.1 - - [25/Nov/2026:07:06:25 +0000] "GET / HTTP/1.1" 200 806 "-" "Wget" "-"
+ai-summarizer-frontend  | 127.0.0.1 - - [25/Nov/2026:07:06:55 +0000] "GET / HTTP/1.1" 200 806 "-" "Wget" "-"
+ai-summarizer-frontend  | 172.18.0.1 - - [25/Nov/2026:07:07:04 +0000] "HEAD / HTTP/1.1" 200 0 "-" "curl/8.22.0" "-"
+ai-summarizer-frontend  | 127.0.0.1 - - [25/Nov/2026:07:07:26 +0000] "GET / HTTP/1.1" 200 806 "-" "Wget" "-"
+ai-summarizer-frontend  | 127.0.0.1 - - [25/Nov/2026:07:07:56 +0000] "GET / HTTP/1.1" 200 806 "-" "Wget" "-"
+ai-summarizer-frontend  | 127.0.0.1 - - [25/Nov/2026:07:08:26 +0000] "GET / HTTP/1.1" 200 806 "-" "Wget" "-"
+ai-summarizer-frontend  | 172.18.0.1 - - [25/Nov/2026:07:08:55 +0000] "HEAD / HTTP/1.1" 200 0 "-" "curl/8.22.0" "-"

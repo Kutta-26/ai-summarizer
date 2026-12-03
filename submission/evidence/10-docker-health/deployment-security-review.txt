@@ -1,0 +1,40 @@
+AI SUMMARIZER — DOCKER & DEPLOYMENT SECURITY REVIEW
+Date: 2026-11-25
+
+1. PORT BINDINGS & NETWORK EXPOSURE
+- docker-compose.yml binds:
+  - backend: "8000:8000" -> 0.0.0.0:8000->8000/tcp, [::]:8000->8000/tcp
+  - frontend: "3000:80"  -> 0.0.0.0:3000->80/tcp, [::]:3000->80/tcp
+- Assessment: Binding to 0.0.0.0 exposes both ports on all host network interfaces (LAN/VPN) rather than loopback-only, though on a personal workstation behind a host firewall it is typical for Docker Desktop development.
+- Minimal Recommended Change (not applied to avoid disrupting existing workflows):
+  Change ports in docker-compose.yml to:
+    - "127.0.0.1:8000:8000"
+    - "127.0.0.1:3000:80"
+  Consequence: Services become reachable only from localhost (127.0.0.1) on the host machine; LAN devices will no longer reach them.
+
+2. CORS CONFIGURATION
+- docker-compose.yml sets CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173,http://localhost
+- backend/main.py sets allow_credentials=("*" not in CORS_ORIGINS) and expose_headers=["X-Process-Time", "X-Request-ID"].
+- Assessment: Explicitly scoped to local dev/Docker origins (no wildcard "*").
+
+3. ENVIRONMENT VARIABLES & SECRET HANDLING
+- GROQ_API_KEY is injected via ${GROQ_API_KEY} from root .env (not baked into images).
+- .gitignore ignores .env, .env.*, and backend/.env; git ls-files confirms neither is tracked.
+- git grep -n "gsk_" across tracked non-image files found zero real API keys.
+- Note: backend/Dockerfile runs as root inside the container; for production hardening, a non-root USER could be added in a future release.
+
+4. CONTAINER HEALTH CHECKS
+- backend: HEALTHCHECK curl -f http://localhost:8000/health (30s interval, 10s timeout, 3 retries, 10s start_period) -> Up (healthy).
+- frontend: HEALTHCHECK wget --quiet --tries=1 --spider http://127.0.0.1:80/ (30s interval, 5s timeout, 3 retries, 5s start_period) -> Up (healthy).
+
+5. UPLOAD RESTRICTIONS
+- MAX_FILE_SIZE=10485760 (10 MB) enforced via chunked streaming validation; oversized uploads return HTTP 413.
+- Extension/MIME validation, empty-file rejection, filename sanitization (sanitize_filename), and finally-block temp file cleanup are active.
+
+6. SECURITY HEADERS
+- FastAPI (backend/main.py): X-Content-Type-Options: nosniff, X-Frame-Options: DENY, Referrer-Policy: strict-origin-when-cross-origin.
+- Nginx (frontend/nginx.conf): server_tokens off, X-Content-Type-Options: nosniff, X-Frame-Options: SAMEORIGIN, X-XSS-Protection: 1; mode=block, Referrer-Policy: strict-origin-when-cross-origin.
+
+7. LOGS & ERROR LEAKAGE
+- groq_service.py sanitizes gsk_... keys to [REDACTED_API_KEY] and Bearer tokens to Bearer [REDACTED].
+- Inspected live backend logs across document, hierarchical, audio, video, and YouTube requests: no API keys, tokens, or raw document contents logged.
