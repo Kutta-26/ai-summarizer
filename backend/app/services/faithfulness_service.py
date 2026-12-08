@@ -16,7 +16,7 @@ logger = get_logger("faithfulness")
 # ============================================================
 
 # Number and metric patterns
-PERCENTAGE_PATTERN = re.compile(r"\b\d+(?:\.\d+)?%")
+PERCENTAGE_PATTERN = re.compile(r"\b\d+(?:\.\d+)?(?:\s*%|\s+percent\b)", re.IGNORECASE)
 CURRENCY_PATTERN = re.compile(
     r"[\$€£¥]\s*\d+(?:,\d{3})*(?:\.\d+)?(?:\s*(?:billion|million|thousand|trillion|k|m|b))?"
     r"|\b\d+(?:,\d{3})*(?:\.\d+)?\s*(?:billion|million|thousand|trillion|USD|EUR|GBP|dollars?|cents?)\b",
@@ -40,19 +40,71 @@ BOILERPLATE_PATTERNS = [
     re.compile(r"^(section \d+|part \d+|chapter \d+|summary:)\s*$", re.IGNORECASE),
 ]
 
-# Common English stop words not to treat as entities
+# Common English stop words and sentence starters not to treat as entities
 COMMON_WORDS = {
     "the", "a", "an", "this", "that", "these", "those", "it", "its", "they",
-    "their", "we", "our", "you", "your", "he", "she", "his", "her", "in", "on",
-    "at", "by", "for", "with", "about", "against", "between", "into", "through",
-    "during", "before", "after", "above", "below", "to", "from", "up", "down",
-    "and", "but", "or", "so", "if", "because", "as", "until", "while", "of",
-    "furthermore", "moreover", "however", "therefore", "thus", "consequently",
-    "additionally", "similarly", "meanwhile", "overall", "first", "second",
-    "third", "finally", "specifically", "key", "main", "primary", "important",
-    "critical", "high", "low", "new", "major", "minor", "system", "document",
-    "section", "table", "chart", "report", "analysis", "data", "results", "summary"
+    "their", "them", "we", "our", "us", "you", "your", "he", "she", "his",
+    "her", "in", "on", "at", "by", "for", "with", "about", "against",
+    "between", "into", "through", "throughout", "during", "before", "after",
+    "above", "below", "to", "from", "up", "down", "and", "but", "or", "nor",
+    "so", "if", "because", "as", "until", "unless", "while", "whereas", "of",
+    "furthermore", "moreover", "however", "therefore", "thus", "hence",
+    "consequently", "additionally", "similarly", "likewise", "meanwhile",
+    "nonetheless", "nevertheless", "otherwise", "instead", "besides", "indeed",
+    "overall", "first", "second", "third", "finally", "specifically",
+    "particularly", "especially", "essentially", "basically", "primarily",
+    "mainly", "largely", "mostly", "generally", "typically", "usually",
+    "notably", "importantly", "significantly", "initially", "originally",
+    "previously", "subsequently", "eventually", "ultimately", "although",
+    "though", "despite", "unlike", "beyond", "within", "without", "across",
+    "among", "toward", "towards", "when", "where", "which", "what", "who",
+    "whom", "whose", "whether", "since", "many", "several", "most", "some",
+    "few", "all", "both", "each", "every", "either", "neither", "none",
+    "any", "other", "another", "such", "certain", "various", "multiple",
+    "numerous", "key", "main", "primary", "secondary", "important",
+    "critical", "high", "low", "new", "old", "major", "minor", "current",
+    "recent", "modern", "existing", "initial", "final", "total", "average",
+    "strong", "weak", "higher", "lower", "greater", "smaller", "better",
+    "worse", "system", "systems", "document", "documents", "section",
+    "sections", "table", "chart", "report", "analysis", "data", "results",
+    "summary", "overview", "conclusion", "findings", "metrics", "revenue",
+    "sales", "profit", "growth", "cost", "costs", "price", "latency",
+    "performance", "efficiency", "productivity", "adoption", "architecture",
+    "infrastructure", "deployment", "platform", "service", "services",
+    "feature", "features", "process", "method", "approach", "strategy",
+    "solution", "model", "models", "team", "teams", "company", "companies",
+    "organization", "organizations", "enterprise", "user", "users",
+    "customer", "customers", "client", "clients", "project", "projects",
+    "product", "products", "market", "industry", "business", "research",
+    "study", "studies", "risk", "risks", "benefit", "benefits", "impact",
+    "outcome", "outcomes", "change", "changes", "update", "updates",
+    "issue", "issues", "problem", "problems", "trend", "trends",
+    "quantum", "microservices", "comprehensive", "operating"
 }
+
+SENTENCE_STARTER_WORDS = {
+    "looking", "according", "following", "using", "utilizing", "leveraging",
+    "building", "creating", "developing", "expanding", "moving", "working",
+    "starting", "continuing", "considering", "examining", "analyzing",
+    "evaluating", "comparing", "highlighting", "noting", "showing",
+    "demonstrating", "indicating", "suggesting", "explaining", "describing",
+    "outlining", "presenting", "summarizing", "addressing", "supporting",
+    "enabling", "requiring", "allowing", "ensuring", "maintaining",
+    "improving", "increasing", "reducing", "combining", "integrating",
+    "monitoring", "tracking", "measuring", "testing", "reviewing",
+    "understanding", "identifying", "managing", "implementing", "adopting",
+    "based", "compared", "combined", "given", "designed", "built",
+    "focused", "centered", "driven", "powered", "supported", "deployed",
+    "introduced", "updated", "reported", "noted", "observed", "found",
+    "shown", "highlighted", "there", "here", "today", "currently",
+    "recently", "already", "still", "also", "only", "even", "just",
+    "now", "then", "perhaps", "maybe"
+}
+
+_SENTENCE_INITIAL_NON_ENTITY_SUFFIXES = (
+    "ing", "ly", "ed", "tion", "sion", "ment", "ness", "ity",
+    "ance", "ence", "ous", "ive", "able", "ible", "ful", "less"
+)
 
 
 # ============================================================
@@ -65,12 +117,14 @@ def normalize_number(num_str: str) -> str:
     Examples:
       '$4.2 million' -> '4.2m'
       '25%' -> '25%'
+      '25 percent' -> '25%'
       '1,000' -> '1000'
     """
     if not num_str:
         return ""
     s = num_str.lower().strip()
     s = s.replace(",", "").replace("$", "").replace("€", "").replace("£", "").replace("¥", "").strip()
+    s = re.sub(r"\s*percent\b", "%", s)
     s = re.sub(r"\bmillion\b", "m", s)
     s = re.sub(r"\bbillion\b", "b", s)
     s = re.sub(r"\bthousand\b", "k", s)
@@ -79,19 +133,32 @@ def normalize_number(num_str: str) -> str:
     return s
 
 
+def _is_percentage_token(num_str: str) -> bool:
+    """Returns True if the numeric expression represents a percentage."""
+    return "%" in normalize_number(num_str)
+
+
 def match_number_in_text(num: str, text: str) -> bool:
     """
     Checks if a number/percentage/currency quantity is supported by a text passage.
+    Prevents standalone numbers (e.g. '25') from falsely matching percentages ('25%').
     """
     norm_num = normalize_number(num)
+    is_pct = _is_percentage_token(num)
     extracted = extract_numbers_from_text(text)
     for ext in extracted:
+        if _is_percentage_token(ext) != is_pct:
+            continue
         if normalize_number(ext) == norm_num:
             return True
 
-    # Check exact substring with boundary
+    # Check exact substring with boundary (do not match standalone number against a percentage)
     clean_num = num.replace("$", "").replace("€", "").replace("£", "").replace("¥", "").strip()
-    pattern = r"(?<![\w\.])" + re.escape(clean_num) + r"(?![\w\.])"
+    if is_pct:
+        pct_digits = norm_num.rstrip("%")
+        pattern = r"(?<![\w\.])" + re.escape(pct_digits) + r"(?:\s*%|\s+percent\b)"
+    else:
+        pattern = r"(?<![\w\.])" + re.escape(clean_num) + r"(?![\w\.%])(?!\s*(?:%|percent\b))"
     if re.search(pattern, text, re.IGNORECASE):
         return True
 
@@ -159,25 +226,40 @@ def is_factual_claim(sentence: str) -> bool:
 def extract_numbers_from_text(text: str) -> List[str]:
     """
     Extracts all distinct numbers, percentages, currencies, and measurements from text.
+    Tracks matched character spans so standalone numbers do not duplicate or get masked by percentages.
     """
     numbers = []
+    covered_spans: List[Tuple[int, int]] = []
+
+    def _overlaps(start: int, end: int) -> bool:
+        return any(not (end <= s or start >= e) for s, e in covered_spans)
+
     # 1. Percentages
-    for p in PERCENTAGE_PATTERN.findall(text):
-        if p not in numbers:
-            numbers.append(p)
+    for m in PERCENTAGE_PATTERN.finditer(text):
+        val = m.group(0).strip()
+        covered_spans.append((m.start(), m.end()))
+        if val not in numbers:
+            numbers.append(val)
     # 2. Currency
-    for c in CURRENCY_PATTERN.findall(text):
-        if c not in numbers:
-            numbers.append(c)
+    for m in CURRENCY_PATTERN.finditer(text):
+        val = m.group(0).strip()
+        covered_spans.append((m.start(), m.end()))
+        if val not in numbers:
+            numbers.append(val)
     # 3. Measurements with units
-    for m in MEASUREMENT_PATTERN.findall(text):
-        if m not in numbers:
-            numbers.append(m)
+    for m in MEASUREMENT_PATTERN.finditer(text):
+        val = m.group(0).strip()
+        covered_spans.append((m.start(), m.end()))
+        if val not in numbers:
+            numbers.append(val)
     # 4. Standalone numbers (integers / decimals)
-    for n in NUMERIC_VALUE_PATTERN.findall(text):
+    for m in NUMERIC_VALUE_PATTERN.finditer(text):
+        if _overlaps(m.start(), m.end()):
+            continue
+        n = m.group(0).strip()
         if len(n) == 4 and (n.startswith("19") or n.startswith("20")):
             continue
-        if n not in numbers and not any(n in existing for existing in numbers):
+        if n not in numbers:
             numbers.append(n)
     return numbers
 
@@ -199,30 +281,76 @@ def extract_dates_from_text(text: str) -> List[str]:
     return dates
 
 
+def _is_sentence_initial_position(text: str, start_idx: int) -> bool:
+    """Returns True if start_idx is at the beginning of a sentence, line, or bullet."""
+    prefix = text[:start_idx]
+    stripped = prefix.rstrip()
+    if not stripped:
+        return True
+    last_char = stripped[-1]
+    if last_char in ".!?\n:":
+        return True
+    # Bullet or markdown list marker immediately preceding the token
+    if re.search(r"(?:^|\n)\s*(?:[-*•]|\d+[.)])\s*$", prefix):
+        return True
+    return False
+
+
+def _is_plain_title_case(word: str) -> bool:
+    """Returns True for ordinary capitalized words (e.g. 'Looking'), False for CamelCase/acronyms/alphanumeric."""
+    if not word or not word[0].isupper():
+        return False
+    if any(ch.isdigit() for ch in word):
+        return False
+    return len(word) > 1 and word[1:].islower()
+
+
 def extract_entities_from_text(text: str) -> List[str]:
     """
     Lightweight, deterministic named-entity and proper-noun extractor.
-    Extracts capitalized sequences and specific identifiers without heavy NLP dependencies.
+    Extracts capitalized sequences and specific identifiers without heavy NLP dependencies,
+    while filtering out ordinary sentence-initial words (e.g. 'Looking', 'Expanding').
     """
-    entities = []
+    non_entity_vocab = COMMON_WORDS | SENTENCE_STARTER_WORDS
     pattern = re.compile(r"\b[A-Z][a-zA-Z0-9]*(?:\s+[A-Z][a-zA-Z0-9]*)*\b")
-    for match in pattern.finditer(text):
-        candidate = match.group(0).strip()
-        # Strip leading preposition if attached (e.g. "In Q3" -> "Q3")
-        for prep in ["In ", "On ", "At ", "By ", "From ", "To ", "With ", "For "]:
-            if candidate.startswith(prep):
-                candidate = candidate[len(prep):].strip()
-        if not candidate:
+
+    # Track single words that appear capitalized in non-sentence-initial positions
+    mid_sentence_capitalized = set()
+    raw_matches = list(pattern.finditer(text))
+    for match in raw_matches:
+        if not _is_sentence_initial_position(text, match.start()):
+            for w in match.group(0).split():
+                mid_sentence_capitalized.add(w.lower())
+
+    entities = []
+    for match in raw_matches:
+        at_sentence_start = _is_sentence_initial_position(text, match.start())
+        words = match.group(0).strip().split()
+
+        # Strip leading non-entity words (e.g. "In Q3", "The CloudCorp", "Looking at Google")
+        while words and words[0].lower() in non_entity_vocab:
+            words.pop(0)
+            at_sentence_start = False
+
+        if not words:
             continue
-        candidate_words = candidate.split()
-        if len(candidate_words) == 1:
+
+        candidate = " ".join(words)
+        if len(words) == 1:
             word_lower = candidate.lower()
-            if word_lower in COMMON_WORDS or len(candidate) < 3:
+            if word_lower in non_entity_vocab or len(candidate) < 3:
                 continue
             if re.match(r"^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|Quarter|Q[1-4])$", candidate, re.IGNORECASE):
                 continue
+            if (
+                at_sentence_start
+                and _is_plain_title_case(candidate)
+                and word_lower not in mid_sentence_capitalized
+                and word_lower.endswith(_SENTENCE_INITIAL_NON_ENTITY_SUFFIXES)
+            ):
+                continue
         else:
-            if all(w.lower() in COMMON_WORDS for w in candidate_words):
+            if all(w.lower() in non_entity_vocab for w in words):
                 continue
             # If it's a date or quarter, skip from entities
             if re.search(r"\b(?:19|20)\d{2}\b", candidate) or re.search(r"\bQ[1-4]\b", candidate):
@@ -307,6 +435,16 @@ def segment_source_into_evidence_units(source_text: str) -> List[str]:
     return units if units else [source_text.strip()]
 
 
+def _extract_content_tokens(text: str) -> set:
+    """Extracts meaningful non-numeric, non-stopword lexical tokens for topic alignment."""
+    non_content = COMMON_WORDS | SENTENCE_STARTER_WORDS
+    tokens = set()
+    for tok in re.findall(r"[a-zA-Z]{3,}", text.lower()):
+        if tok not in non_content:
+            tokens.add(tok)
+    return tokens
+
+
 def find_candidate_evidence(
     claim: Dict[str, Any],
     evidence_units: List[str]
@@ -320,6 +458,7 @@ def find_candidate_evidence(
     claim_numbers = set(normalize_number(n) for n in claim.get("numbers", []))
     claim_dates = set(normalize_date(d) for d in claim.get("dates", []))
     claim_entities = set(e.lower() for e in claim.get("entities", []))
+    claim_content_tokens = _extract_content_tokens(claim_text)
 
     scored_units = []
 
@@ -327,28 +466,48 @@ def find_candidate_evidence(
         seq_sim = compute_sequence_similarity(claim_text, unit)
         jaccard, cont_claim, cont_unit = compute_token_overlap(claim_text, unit)
 
-        combined_sim = (0.45 * seq_sim) + (0.35 * jaccard) + (0.20 * cont_claim)
+        base_sim = (0.45 * seq_sim) + (0.35 * jaccard) + (0.20 * cont_claim)
+        combined_sim = base_sim
 
-        # Numerical overlap bonus
-        unit_numbers = set(normalize_number(n) for n in extract_numbers_from_text(unit))
-        if claim_numbers:
-            matching_numbers = claim_numbers.intersection(unit_numbers)
-            if matching_numbers:
-                combined_sim += 0.25 * (len(matching_numbers) / len(claim_numbers))
+        unit_content_tokens = _extract_content_tokens(unit)
+        has_topic_overlap = (
+            not claim_content_tokens
+            or len(claim_content_tokens.intersection(unit_content_tokens)) >= 1
+        )
 
-        # Date overlap bonus
-        unit_dates = set(normalize_date(d) for d in extract_dates_from_text(unit))
-        if claim_dates:
-            matching_dates = claim_dates.intersection(unit_dates)
-            if matching_dates:
-                combined_sim += 0.20 * (len(matching_dates) / len(claim_dates))
+        # Only grant numerical/date/entity bonuses when there is contextual AND lexical topic overlap,
+        # preventing unrelated passages with identical percentages/numbers from matching.
+        if base_sim >= 0.15 and has_topic_overlap:
+            # Numerical overlap bonus (match percentage vs percentage, non-percentage vs non-percentage)
+            unit_nums_raw = extract_numbers_from_text(unit)
+            unit_pcts = set(normalize_number(n) for n in unit_nums_raw if _is_percentage_token(n))
+            unit_other = set(normalize_number(n) for n in unit_nums_raw if not _is_percentage_token(n))
+            claim_nums_raw = claim.get("numbers", [])
+            if claim_nums_raw:
+                matched_count = sum(
+                    1 for n in claim_nums_raw
+                    if (
+                        normalize_number(n) in unit_pcts
+                        if _is_percentage_token(n)
+                        else normalize_number(n) in unit_other
+                    )
+                )
+                if matched_count:
+                    combined_sim += 0.25 * (matched_count / len(claim_nums_raw))
 
-        # Entity overlap bonus
-        unit_entities = set(e.lower() for e in extract_entities_from_text(unit))
-        if claim_entities:
-            matching_entities = claim_entities.intersection(unit_entities)
-            if matching_entities:
-                combined_sim += 0.15 * (len(matching_entities) / len(claim_entities))
+            # Date overlap bonus
+            unit_dates = set(normalize_date(d) for d in extract_dates_from_text(unit))
+            if claim_dates:
+                matching_dates = claim_dates.intersection(unit_dates)
+                if matching_dates:
+                    combined_sim += 0.20 * (len(matching_dates) / len(claim_dates))
+
+            # Entity overlap bonus
+            unit_entities = set(e.lower() for e in extract_entities_from_text(unit))
+            if claim_entities:
+                matching_entities = claim_entities.intersection(unit_entities)
+                if matching_entities:
+                    combined_sim += 0.15 * (len(matching_entities) / len(claim_entities))
 
         normalized_score = min(1.0, combined_sim)
         if normalized_score > 0.15:
@@ -362,31 +521,80 @@ def find_candidate_evidence(
 # LEVELS 3, 4, 5: NUMERICAL, DATE & ENTITY VALIDATION
 # ============================================================
 
+def _contextual_similarity(claim_text: str, passage_text: str) -> float:
+    """Computes lexical/structural similarity excluding numeric/date bonus bias."""
+    seq_sim = compute_sequence_similarity(claim_text, passage_text)
+    jaccard, cont_claim, _ = compute_token_overlap(claim_text, passage_text)
+    return (0.45 * seq_sim) + (0.35 * jaccard) + (0.20 * cont_claim)
+
+
 def validate_numerics(
     claim_numbers: List[str],
     candidate_evidence: List[Tuple[str, float]],
-    source_text: str
+    source_text: str,
+    claim_text: str = ""
 ) -> Tuple[bool, Optional[str], Optional[str]]:
     """
     Strict numerical validation.
-    Checks whether numbers in the claim are supported by the source evidence.
+    Checks whether numbers in the claim are supported by contextually aligned source evidence,
+    while preventing unrelated percentages/numbers elsewhere in the source from masking mismatches.
     Returns: (is_supported, reason, evidence_match)
     """
     if not claim_numbers:
         return True, None, None
 
+    # Rank candidate evidence by pure contextual similarity when claim_text is available
+    if claim_text and candidate_evidence:
+        ctx_ranked = sorted(
+            ((cand_text, _contextual_similarity(claim_text, cand_text)) for cand_text, _ in candidate_evidence),
+            key=lambda x: x[1],
+            reverse=True,
+        )
+    else:
+        ctx_ranked = list(candidate_evidence)
+
+    top_cand_text, top_ctx_sim = ctx_ranked[0] if ctx_ranked else (None, 0.0)
+
     for num in claim_numbers:
-        # Check if number exists anywhere in source text
-        if match_number_in_text(num, source_text):
+        is_pct = _is_percentage_token(num)
+
+        # 1. If the best contextually aligned passage directly contains this number, it is supported
+        if top_cand_text and match_number_in_text(num, top_cand_text):
             continue
 
-        # If not in source, check if candidate evidence has a differing number
+        # 2. Check if another candidate passage supports this number, and how strong its context is
+        best_num_ctx_sim = 0.0
+        for cand_text, ctx_sim in ctx_ranked:
+            if match_number_in_text(num, cand_text):
+                best_num_ctx_sim = ctx_sim
+                break
+
+        # If the top contextually aligned passage is much stronger and contains a conflicting
+        # number of the same kind (e.g. percentage vs percentage), do not let an unrelated passage validate it.
+        if top_cand_text and top_ctx_sim >= 0.45 and (top_ctx_sim - best_num_ctx_sim) >= 0.15:
+            for cn in extract_numbers_from_text(top_cand_text):
+                if _is_percentage_token(cn) == is_pct and normalize_number(cn) != normalize_number(num):
+                    return (
+                        False,
+                        f"Unsupported/inconsistent numerical claim: summary states '{num}', but source evidence states '{cn}'.",
+                        top_cand_text
+                    )
+
+        # 3. Otherwise, accept if supported in candidate evidence or elsewhere in source text
+        if best_num_ctx_sim > 0.0 or match_number_in_text(num, source_text):
+            continue
+
+        # 4. If not in source, check if reasonably aligned candidate evidence has a differing number of the same kind
         diff_number_found = None
-        for cand_text, _ in candidate_evidence:
+        diff_evidence = None
+        for cand_text, cand_sim in candidate_evidence:
+            if cand_sim < 0.25:
+                continue
             cand_numbers = extract_numbers_from_text(cand_text)
             for cn in cand_numbers:
-                if normalize_number(cn) != normalize_number(num):
+                if _is_percentage_token(cn) == is_pct and normalize_number(cn) != normalize_number(num):
                     diff_number_found = cn
+                    diff_evidence = cand_text
                     break
             if diff_number_found:
                 break
@@ -395,7 +603,7 @@ def validate_numerics(
             return (
                 False,
                 f"Unsupported/inconsistent numerical claim: summary states '{num}', but source evidence states '{diff_number_found}'.",
-                candidate_evidence[0][0] if candidate_evidence else None
+                diff_evidence
             )
         else:
             return (
@@ -461,8 +669,11 @@ def validate_entities(
     if not claim_entities:
         return True, None, None
 
+    non_entity_vocab = COMMON_WORDS | SENTENCE_STARTER_WORDS
     for entity in claim_entities:
         entity_clean = entity.strip()
+        if entity_clean.lower() in non_entity_vocab:
+            continue
         pattern = r"(?<!\w)" + re.escape(entity_clean) + r"(?!\w)"
         if re.search(pattern, source_text, re.IGNORECASE):
             continue
@@ -593,7 +804,12 @@ def verify_single_claim(
     best_sim = candidate_evidence[0][1] if candidate_evidence else 0.0
 
     # 1. Numerical check
-    num_ok, num_reason, num_ev = validate_numerics(claim.get("numbers", []), candidate_evidence, source_text)
+    num_ok, num_reason, num_ev = validate_numerics(
+        claim.get("numbers", []),
+        candidate_evidence,
+        source_text,
+        claim_text=claim_text,
+    )
     if not num_ok:
         return {
             "claim": claim_text,

@@ -31,7 +31,10 @@ from app.services.media_service import (
     MediaResourceUnavailableError
 )
 
-from app.services.youtube_service import fetch_youtube_transcript
+from app.services.youtube_service import (
+    fetch_youtube_transcript,
+    YouTubeAccessBlockedError
+)
 
 import os
 import re
@@ -126,7 +129,7 @@ HIERARCHICAL_RESPONSES = {
 MEDIA_RESPONSES = {
     400: {
         "model": ErrorResponse,
-        "description": "Bad Request — Unsupported media extension (must be .mp3, .wav, .m4a, .mp4, .mkv, .mov, .webm, .avi, .flac, .ogg), empty file, or no speech detected."
+        "description": "Bad Request — Unsupported media extension (must be .mp3, .wav, .m4a, .mp4, .mkv, .mov, .webm, .avi, .flac, .ogg), empty file, missing audio stream, corrupted media, or no speech detected."
     },
     413: {
         "model": ErrorResponse,
@@ -166,6 +169,10 @@ YOUTUBE_RESPONSES = {
     500: {
         "model": ErrorResponse,
         "description": "Internal Server Error — Transcript retrieval or Groq LLM synthesis failure."
+    },
+    503: {
+        "model": ErrorResponse,
+        "description": "Service Unavailable — Hosting IP is blocked by YouTube from retrieving transcripts."
     },
 }
 
@@ -1374,6 +1381,12 @@ def summarize_youtube_endpoint(
     except ValueError as e:
         raise HTTPException(
             status_code=400,
+            detail=str(e)
+        ) from e
+
+    except YouTubeAccessBlockedError as e:
+        raise HTTPException(
+            status_code=503,
             detail=str(e)
         ) from e
 

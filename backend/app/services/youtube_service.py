@@ -5,11 +5,24 @@ from youtube_transcript_api._errors import (
     TranscriptsDisabled,
     NoTranscriptFound,
     VideoUnavailable,
-    YouTubeRequestFailed
+    VideoUnplayable,
+    InvalidVideoId,
+    AgeRestricted,
+    IpBlocked,
+    RequestBlocked,
+    PoTokenRequired,
+    NotTranslatable,
+    TranslationLanguageNotAvailable,
+    YouTubeRequestFailed,
 )
 from app.core.logging_config import get_logger
 
 logger = get_logger("youtube")
+
+
+class YouTubeAccessBlockedError(RuntimeError):
+    """Raised when the hosting environment is blocked from accessing YouTube transcripts."""
+    pass
 
 # Supported YouTube URL patterns
 YOUTUBE_REGEX_PATTERNS = [
@@ -79,12 +92,13 @@ def fetch_youtube_transcript(url: str, languages: list[str] = None) -> str:
                 # If available and translatable to English, translate; otherwise fetch native
                 candidate = available[0]
                 if candidate.is_translatable:
-                    transcript_obj = candidate.translate("en").fetch()
+                    try:
+                        transcript_obj = candidate.translate("en").fetch()
+                    except (NotTranslatable, TranslationLanguageNotAvailable):
+                        transcript_obj = candidate.fetch()
                 else:
                     transcript_obj = candidate.fetch()
-            except (TranscriptsDisabled, VideoUnavailable):
-                raise
-            except Exception as inner_e:
+            except (NoTranscriptFound, NotTranslatable, TranslationLanguageNotAvailable) as inner_e:
                 raise ValueError(
                     "No matching transcript was found for this YouTube video in the requested languages."
                 ) from inner_e
@@ -106,6 +120,16 @@ def fetch_youtube_transcript(url: str, languages: list[str] = None) -> str:
 
         return cleaned_text
 
+    except (IpBlocked, RequestBlocked, PoTokenRequired) as e:
+        logger.warning(
+            f"YouTube transcript access blocked ({type(e).__name__}) for video_id={video_id}"
+        )
+        raise YouTubeAccessBlockedError(
+            "YouTube is temporarily blocking transcript requests from this server's hosting IP address. "
+            "YouTube transcript retrieval is unavailable from this cloud environment; please try uploading "
+            "an audio/video file or document directly."
+        ) from e
+
     except TranscriptsDisabled as e:
         raise ValueError(
             "Transcripts or closed captions are disabled for this YouTube video."
@@ -121,8 +145,23 @@ def fetch_youtube_transcript(url: str, languages: list[str] = None) -> str:
             "The requested YouTube video is unavailable, private, or has been removed."
         ) from e
 
+    except VideoUnplayable as e:
+        raise ValueError(
+            "The requested YouTube video is unplayable or restricted."
+        ) from e
+
+    except AgeRestricted as e:
+        raise ValueError(
+            "This YouTube video is age-restricted and its transcript cannot be retrieved without authentication."
+        ) from e
+
+    except InvalidVideoId as e:
+        raise ValueError(
+            "Invalid YouTube video ID provided."
+        ) from e
+
     except YouTubeRequestFailed as e:
-        logger.warning(f"YouTube transcript request failed for video_id={video_id}: {e}")
+        logger.warning(f"YouTube transcript request failed for video_id={video_id}: {type(e).__name__}")
         raise RuntimeError(
             "Failed to communicate with YouTube while retrieving the transcript. Please try again later."
         ) from e
@@ -131,7 +170,7 @@ def fetch_youtube_transcript(url: str, languages: list[str] = None) -> str:
         raise
 
     except Exception as e:
-        logger.error(f"Unexpected error retrieving YouTube transcript for video_id={video_id}: {e}")
+        logger.error(f"Unexpected error retrieving YouTube transcript for video_id={video_id}: {type(e).__name__}")
         raise RuntimeError(
             "An unexpected error occurred while retrieving the YouTube transcript."
         ) from e

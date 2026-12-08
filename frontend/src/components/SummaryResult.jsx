@@ -1,6 +1,110 @@
 import React, { useState } from 'react';
 import { Copy, Check, Download, AlignLeft, Sparkles } from 'lucide-react';
 
+export function renderInlineBold(text, keyPrefix = 'bold') {
+  if (typeof text !== 'string' || !text.includes('**')) {
+    return text;
+  }
+
+  const nodes = [];
+  let cursor = 0;
+  let lastEmitted = 0;
+  let spanIdx = 0;
+
+  while (cursor < text.length) {
+    const openIdx = text.indexOf('**', cursor);
+    if (openIdx === -1) break;
+
+    // Skip runs of 3+ asterisks (e.g. ****) so they remain literal
+    if (
+      (openIdx > 0 && text[openIdx - 1] === '*') ||
+      text[openIdx + 2] === '*'
+    ) {
+      let runEnd = openIdx + 2;
+      while (runEnd < text.length && text[runEnd] === '*') {
+        runEnd++;
+      }
+      cursor = runEnd;
+      continue;
+    }
+
+    // Opening ** must be followed by a non-whitespace, non-* character
+    const afterOpen = text[openIdx + 2];
+    if (!afterOpen || /\s/.test(afterOpen)) {
+      cursor = openIdx + 2;
+      continue;
+    }
+
+    // Find matching closing ** on the same line, preceded by non-whitespace/non-*
+    let searchFrom = openIdx + 3;
+    let closeIdx = -1;
+    while (searchFrom < text.length) {
+      const candidate = text.indexOf('**', searchFrom);
+      if (candidate === -1) break;
+      if (candidate + 2 < text.length && text[candidate + 2] === '*') {
+        let runEnd = candidate + 2;
+        while (runEnd < text.length && text[runEnd] === '*') {
+          runEnd++;
+        }
+        searchFrom = runEnd;
+        continue;
+      }
+      const beforeClose = text[candidate - 1];
+      if (beforeClose && !/[\s*]/.test(beforeClose)) {
+        closeIdx = candidate;
+        break;
+      }
+      searchFrom = candidate + 2;
+    }
+
+    if (closeIdx === -1 || text.slice(openIdx + 2, closeIdx).includes('\n')) {
+      cursor = openIdx + 2;
+      continue;
+    }
+
+    if (openIdx > lastEmitted) {
+      nodes.push(text.slice(lastEmitted, openIdx));
+    }
+    nodes.push(
+      <strong key={`${keyPrefix}-${spanIdx++}`}>
+        {text.slice(openIdx + 2, closeIdx)}
+      </strong>
+    );
+    cursor = closeIdx + 2;
+    lastEmitted = cursor;
+  }
+
+  if (nodes.length === 0) {
+    return text;
+  }
+
+  if (lastEmitted < text.length) {
+    nodes.push(text.slice(lastEmitted));
+  }
+
+  return nodes;
+}
+
+export function renderTextWithLineBreaks(text, keyPrefix = 'line') {
+  if (typeof text !== 'string') return text;
+  const lines = text.split('\n');
+  if (lines.length === 1) {
+    return renderInlineBold(text, keyPrefix);
+  }
+  const result = [];
+  lines.forEach((line, idx) => {
+    if (idx > 0) {
+      result.push(<br key={`${keyPrefix}-br-${idx}`} />);
+    }
+    result.push(
+      <React.Fragment key={`${keyPrefix}-seg-${idx}`}>
+        {renderInlineBold(line, `${keyPrefix}-${idx}`)}
+      </React.Fragment>
+    );
+  });
+  return result;
+}
+
 export default function SummaryResult({ summary, title = "Generated Summary", metaInfo }) {
   const [copied, setCopied] = useState(false);
 
@@ -92,7 +196,7 @@ export default function SummaryResult({ summary, title = "Generated Summary", me
                     <thead>
                       <tr>
                         {headerRow.map((h, hIdx) => (
-                          <th key={hIdx}>{h.trim()}</th>
+                          <th key={hIdx}>{renderInlineBold(h.trim(), `th-${pIdx}-${hIdx}`)}</th>
                         ))}
                       </tr>
                     </thead>
@@ -100,7 +204,7 @@ export default function SummaryResult({ summary, title = "Generated Summary", me
                       {bodyRows.map((row, rIdx) => (
                         <tr key={rIdx}>
                           {row.map((cell, cIdx) => (
-                            <td key={cIdx}>{cell.trim()}</td>
+                            <td key={cIdx}>{renderInlineBold(cell.trim(), `td-${pIdx}-${rIdx}-${cIdx}`)}</td>
                           ))}
                         </tr>
                       ))}
@@ -115,7 +219,7 @@ export default function SummaryResult({ summary, title = "Generated Summary", me
               const cleanHeading = trimmed.replace(/^#{1,6}\s+/, '').trim();
               return (
                 <h4 key={pIdx} className="summary-section-heading">
-                  <span className="section-title-pill">{cleanHeading}</span>
+                  <span className="section-title-pill">{renderInlineBold(cleanHeading, `h-${pIdx}`)}</span>
                 </h4>
               );
             }
@@ -139,7 +243,7 @@ export default function SummaryResult({ summary, title = "Generated Summary", me
                   {lines.map((line, lIdx) => {
                     const cleanLine = line.replace(/^(\s*[-*]|\s*\d+\.)\s*/, '').trim();
                     if (!cleanLine) return null;
-                    return <li key={lIdx}>{cleanLine}</li>;
+                    return <li key={lIdx}>{renderInlineBold(cleanLine, `li-${pIdx}-${lIdx}`)}</li>;
                   })}
                 </ul>
               );
@@ -148,7 +252,7 @@ export default function SummaryResult({ summary, title = "Generated Summary", me
             // Default paragraph
             return (
               <p key={pIdx} className="summary-paragraph">
-                {trimmed}
+                {renderTextWithLineBreaks(trimmed, `p-${pIdx}`)}
               </p>
             );
           })}

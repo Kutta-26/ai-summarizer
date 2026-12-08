@@ -54,6 +54,8 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
   padding: 1rem 2rem;
   background-color: var(--bg-surface);
   border-bottom: 1px solid var(--border-color);
@@ -63,6 +65,11 @@ body {
   display: flex;
   align-items: center;
   gap: 0.85rem;
+  min-width: 0;
+}
+
+.navbar-brand > div:last-child {
+  min-width: 0;
 }
 
 .brand-icon {
@@ -73,6 +80,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
 
 .icon-blue {
@@ -92,12 +100,15 @@ body {
   font-size: 0.78rem;
   color: var(--text-muted);
   letter-spacing: 0.02em;
+  overflow-wrap: break-word;
 }
 
 .navbar-status {
   display: flex;
   align-items: center;
   gap: 0.75rem;
+  flex-wrap: wrap;
+  flex-shrink: 0;
 }
 
 .status-pill {
@@ -109,6 +120,7 @@ body {
   font-size: 0.8rem;
   font-weight: 600;
   letter-spacing: 0.01em;
+  white-space: nowrap;
 }
 
 .status-online {
@@ -147,6 +159,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   transition: all 0.2s;
 }
 
@@ -443,6 +456,7 @@ body {
   cursor: pointer;
   padding: 0.35rem;
   border-radius: 50%;
+  flex-shrink: 0;
   transition: all 0.2s;
 }
 
@@ -462,6 +476,9 @@ body {
 .multi-files-header {
   display: flex;
   justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
   font-size: 0.85rem;
   font-weight: 600;
   margin-bottom: 0.75rem;
@@ -489,6 +506,7 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
+  max-width: 100%;
   background-color: var(--bg-primary);
   border: 1px solid var(--border-color);
   padding: 0.35rem 0.65rem;
@@ -647,6 +665,8 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
   padding: 1.25rem 1.5rem;
   border-bottom: 1px solid var(--border-color);
   background-color: var(--bg-surface-elevated);
@@ -656,21 +676,28 @@ body {
   display: flex;
   align-items: center;
   gap: 0.65rem;
+  min-width: 0;
+  flex: 1 1 220px;
 }
 
 .icon-sparkle {
   color: var(--accent-blue);
+  flex-shrink: 0;
 }
 
 .summary-title {
   font-size: 1.05rem;
   font-weight: 700;
   color: var(--text-primary);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .summary-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
+  flex-shrink: 0;
 }
 
 .btn-action {
@@ -732,6 +759,7 @@ body {
   color: #e2e8f0;
   font-size: 0.96rem;
   line-height: 1.75;
+  overflow-wrap: anywhere;
 }
 
 .summary-paragraph {
@@ -852,9 +880,11 @@ body {
 
 .keypoint-text {
   flex: 1;
+  min-width: 0;
   font-size: 0.92rem;
   color: var(--text-primary);
   line-height: 1.55;
+  overflow-wrap: anywhere;
 }
 
 .point-copy-btn {
@@ -1218,9 +1248,85 @@ body {
   white-space: pre-wrap;
 }
 
-/* Responsive Audio / Video layout */
+.input-textarea {
+  width: 100%;
+  max-width: 100%;
+  background-color: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  padding: 0.85rem 1rem;
+  font-family: inherit;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.input-textarea:focus {
+  outline: none;
+  border-color: var(--border-focus);
+}
+
+/* Responsive Audio / Video & Mobile layout */
 
 @media (max-width: 640px) {
+  .navbar {
+    padding: 0.85rem 1rem;
+  }
+
+  .navbar-brand {
+    flex: 1 1 100%;
+  }
+
+  .navbar-status {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .main-content {
+    padding: 1.25rem 1rem;
+  }
+
+  .controls-card {
+    padding: 1.15rem;
+  }
+
+  .backend-offline-banner {
+    flex-wrap: wrap;
+    padding: 0.75rem 1rem;
+  }
+
+  .backend-offline-banner code {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .pill-btn {
+    padding: 0.5rem 0.45rem;
+    font-size: 0.8rem;
+    min-width: 0;
+  }
+
+  .summary-header {
+    padding: 1rem 1.15rem;
+  }
+
+  .summary-meta-bar {
+    padding: 0.75rem 1.15rem;
+  }
+
+  .summary-body {
+    padding: 1.15rem;
+  }
+
+  .keypoints-list {
+    padding: 1rem 1.15rem;
+  }
+
+  .app-footer {
+    padding: 1.25rem 1rem;
+  }
+
   .summarizer-card {
     padding: 1.15rem;
   }
@@ -1238,5 +1344,24 @@ body {
   .segmented-control button {
     font-size: 0.76rem;
     padding: 0.5rem 0.4rem;
+  }
+}
+
+@media (max-width: 540px) {
+  .summary-title-group {
+    flex: 1 1 100%;
+  }
+
+  .summary-actions {
+    width: 100%;
+  }
+
+  .summary-actions .btn-action {
+    flex: 1;
+    justify-content: center;
+  }
+
+  .form-actions {
+    flex-wrap: wrap;
   }
 }

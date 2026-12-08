@@ -302,6 +302,80 @@ def test_leading_number_bullet_claims_preserved():
     assert "85% operating margins were achieved." in extracted
 
 
+# 19. Regression: Sentence-initial ordinary words (e.g. 'Looking') not flagged as unsupported entities
+def test_sentence_initial_ordinary_words_not_flagged_as_entities():
+    source = (
+        "Operating revenue grew by 25% in 2025. "
+        "The engineering team deployed Kubernetes across 3 availability zones."
+    )
+    summary = (
+        "Looking ahead, operating revenue grew by 25% in 2025. "
+        "Expanding infrastructure, the engineering team deployed Kubernetes across 3 availability zones."
+    )
+    res = check_faithfulness(source_text=source, summary_text=summary)
+    assert res["unsupported_claims"] == 0
+    assert res["supported_claims"] == 2
+    assert res["status"] == "HIGH"
+    for claim in res["claims"]:
+        assert "Looking" not in (claim.get("reason") or "")
+        assert "Expanding" not in (claim.get("reason") or "")
+
+
+# 20. Regression: Leading connector before real entity still extracts real entity
+def test_sentence_initial_connector_before_fabricated_entity_still_caught():
+    source = "CloudCorp deployed Kubernetes clusters across 3 regions."
+    summary = "Although OrionSystems deployed Kubernetes clusters across 3 regions."
+    res = check_faithfulness(source_text=source, summary_text=summary)
+    assert res["unsupported_claims"] == 1
+    assert "OrionSystems" in res["claims"][0]["reason"]
+
+
+# 21. Regression: Unrelated percentages are not matched across different topics or units
+def test_unrelated_percentages_not_matched():
+    # Case A: Summary uses percentage from an unrelated sentence while contradicting the aligned metric
+    source_a = "Revenue grew by 25% in Q1. Customer churn was 12% in Q1."
+    summary_a = "Revenue grew by 12% in Q1."
+    res_a = check_faithfulness(source_text=source_a, summary_text=summary_a)
+    assert res_a["unsupported_claims"] == 1
+    assert res_a["claims"][0]["status"] == "UNSUPPORTED"
+    assert "25%" in res_a["claims"][0]["reason"]
+
+    # Case B: Unrelated sentences sharing the same percentage do not receive numerical evidence match
+    source_b = "Database latency dropped by 20% after query tuning."
+    summary_b = "Marketing budget increased by 20% for seasonal campaigns."
+    res_b = check_faithfulness(source_text=source_b, summary_text=summary_b)
+    assert res_b["supported_claims"] == 0
+    assert res_b["claims"][0]["status"] in {"UNSUPPORTED", "UNCERTAIN"}
+
+    # Case C: Standalone integer count does not match a percentage
+    source_c = "System availability improved by 25% last quarter."
+    summary_c = "The team provisioned 25 new servers last quarter."
+    res_c = check_faithfulness(source_text=source_c, summary_text=summary_c)
+    assert res_c["unsupported_claims"] == 1
+    assert res_c["claims"][0]["status"] == "UNSUPPORTED"
+    # Should not falsely blame an unrelated percentage as the conflicting count
+    assert "25%" not in res_c["claims"][0]["reason"]
+
+
+# 22. Regression: Standalone /check-faithfulness API behavior preserved
+def test_check_faithfulness_api_preserves_behavior_with_sentence_initial_words():
+    from fastapi.testclient import TestClient
+    from main import app
+
+    api_client = TestClient(app)
+    resp = api_client.post(
+        "/check-faithfulness",
+        data={
+            "source_text": "Revenue grew by 25% in Q1 2025.",
+            "summary_text": "Looking at performance, revenue grew by 25% in Q1 2025.",
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "HIGH"
+    assert data["unsupported_claims"] == 0
+
+
 if __name__ == "__main__":
     print("Running Faithfulness Service Unit Tests (17 scenarios)...")
     test_empty_source()

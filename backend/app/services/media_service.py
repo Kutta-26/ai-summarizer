@@ -4,6 +4,7 @@ import tempfile
 import sys
 import types
 import time
+import wave
 
 from app.core.config import WHISPER_MODEL_SIZE, WHISPER_CACHE_DIR
 from app.core.logging_config import get_logger
@@ -164,9 +165,77 @@ def validate_media_file(filename: str):
 # EXTRACT AUDIO USING FFMPEG
 # ============================================================
 
+def _extract_audio_with_pyav(media_path: str, audio_path: str) -> str:
+    """
+    Extract 16 kHz mono PCM16 WAV audio using PyAV (bundled FFmpeg libraries).
+    Used as a fallback when the external ffmpeg CLI binary is missing or blocked by OS policy.
+    """
+    try:
+        import av
+    except Exception as e:
+        if os.path.exists(audio_path):
+            os.remove(audio_path)
+        raise MediaResourceUnavailableError(
+            "FFmpeg was not found on the server and PyAV audio extraction is unavailable."
+        ) from e
+
+    try:
+        start_t = time.perf_counter()
+        logger.info("Starting PyAV fallback audio extraction...")
+        with av.open(media_path) as container:
+            audio_streams = [s for s in container.streams if s.type == "audio"]
+            if not audio_streams:
+                raise ValueError("The uploaded video file does not contain an audio stream.")
+
+            resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
+            pcm_chunks = []
+            for frame in container.decode(audio=0):
+                for resampled in resampler.resample(frame):
+                    pcm_chunks.append(resampled.to_ndarray().tobytes())
+
+            # Flush resampler buffer
+            for resampled in resampler.resample(None):
+                pcm_chunks.append(resampled.to_ndarray().tobytes())
+
+        pcm_bytes = b"".join(pcm_chunks)
+        if not pcm_bytes:
+            raise RuntimeError("The extracted audio file is empty.")
+
+        with wave.open(audio_path, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(pcm_bytes)
+
+        elapsed = time.perf_counter() - start_t
+        logger.info(
+            f"PyAV audio extraction completed in {elapsed * 1000.0:.1f}ms ({os.path.getsize(audio_path)} bytes)"
+        )
+        return audio_path
+
+    except ValueError:
+        if os.path.exists(audio_path):
+            os.remove(audio_path)
+        raise
+    except RuntimeError:
+        if os.path.exists(audio_path):
+            os.remove(audio_path)
+        raise
+    except Exception as e:
+        if os.path.exists(audio_path):
+            os.remove(audio_path)
+        err_name = type(e).__name__.lower()
+        if "invaliddata" in err_name or "eof" in err_name:
+            raise ValueError("The uploaded media file appears to be corrupted or unreadable.") from e
+        logger.warning(f"PyAV audio extraction failed ({type(e).__name__}): {e}")
+        raise RuntimeError(
+            "Failed to extract audio from the media file. Please verify the media file is not corrupted."
+        ) from e
+
+
 def extract_audio(media_path: str) -> str:
     """
-    Extract audio from an audio/video file using FFmpeg.
+    Extract audio from an audio/video file using FFmpeg (with PyAV library fallback).
 
     Returns:
         Path to the temporary WAV audio file.
@@ -186,6 +255,8 @@ def extract_audio(media_path: str) -> str:
 
     command = [
         "ffmpeg",
+        "-nostdin",
+        "-hide_banner",
         "-y",
         "-i",
         media_path,
@@ -215,7 +286,24 @@ def extract_audio(media_path: str) -> str:
             if os.path.exists(audio_path):
                 os.remove(audio_path)
 
-            logger.warning(f"FFmpeg audio extraction failed (code {result.returncode}): {result.stderr.strip()[:300]}")
+            stderr_text = result.stderr.strip()
+            stderr_lower = stderr_text.lower()
+            logger.warning(f"FFmpeg audio extraction failed (code {result.returncode}): {stderr_text[:300]}")
+
+            if (
+                "does not contain any stream" in stderr_lower
+                or "matches no streams" in stderr_lower
+                or "stream map" in stderr_lower
+            ):
+                raise ValueError(
+                    "The uploaded video file does not contain an audio stream."
+                )
+
+            if "invalid data found" in stderr_lower or "moov atom not found" in stderr_lower:
+                raise ValueError(
+                    "The uploaded media file appears to be corrupted or unreadable."
+                )
+
             raise RuntimeError(
                 "FFmpeg failed to extract audio from the media file. "
                 "Please verify the media file is not corrupted."
@@ -248,15 +336,9 @@ def extract_audio(media_path: str) -> str:
             "Audio extraction timed out after 120 seconds."
         ) from e
 
-    except FileNotFoundError as e:
-
-        if os.path.exists(audio_path):
-            os.remove(audio_path)
-
-        raise MediaResourceUnavailableError(
-            "FFmpeg was not found on the server. "
-            "Audio/video processing requires FFmpeg to be installed and available in PATH."
-        ) from e
+    except (FileNotFoundError, PermissionError, OSError) as e:
+        logger.warning(f"FFmpeg CLI unavailable ({type(e).__name__}); attempting PyAV fallback extraction.")
+        return _extract_audio_with_pyav(media_path, audio_path)
 
 
 # ============================================================
