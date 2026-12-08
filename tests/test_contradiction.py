@@ -457,6 +457,89 @@ def test_leading_number_bullet_contradictions_detected():
     assert any("50" in c["summary_value"] and "12" in c["source_value"] for c in res["conflicts"])
 
 
+def test_measurement_and_counted_noun_conflicts_with_unit_normalization():
+    from app.services.contradiction_service import extract_structured_numbers
+
+    # 1. Counted noun inside MEASUREMENT_PATTERN ('users') must still trigger conflict
+    res_users = check_contradictions(
+        source_text="The company hired 120 users.",
+        summary_text="The company hired 150 users.",
+    )
+    assert res_users["has_contradiction"]
+    assert res_users["total_conflicts"] == 1
+    assert res_users["conflicts"][0]["conflict_type"] == "numerical_conflict"
+    assert "150" in res_users["conflicts"][0]["summary_value"]
+    assert "120" in res_users["conflicts"][0]["source_value"]
+
+    # 2. Existing employee counted-noun conflict preserved
+    res_emp = check_contradictions(
+        source_text="The company hired 120 employees.",
+        summary_text="The company hired 150 employees.",
+    )
+    assert res_emp["has_contradiction"]
+    assert res_emp["total_conflicts"] == 1
+
+    # 3. Equivalent units with different values must be flagged
+    res_ms = check_contradictions(
+        source_text="Average API latency was 140 milliseconds.",
+        summary_text="Average API latency was 190 ms.",
+    )
+    assert res_ms["has_contradiction"]
+    assert res_ms["conflicts"][0]["conflict_type"] == "numerical_conflict"
+
+    res_gb = check_contradictions(
+        source_text="Storage capacity was 10 gigabytes.",
+        summary_text="Storage capacity was 20 GB.",
+    )
+    assert res_gb["has_contradiction"]
+    assert res_gb["conflicts"][0]["conflict_type"] == "numerical_conflict"
+
+    res_hr = check_contradictions(
+        source_text="Support tickets were resolved within four hours.",
+        summary_text="Support tickets were resolved within six hours.",
+    )
+    assert res_hr["has_contradiction"]
+    assert res_hr["conflicts"][0]["conflict_type"] == "numerical_conflict"
+
+    # 4. Equivalent units with equal values must NOT trigger conflict
+    res_ms_eq = check_contradictions(
+        source_text="Average API latency was 140 milliseconds.",
+        summary_text="Average API latency was 140 ms.",
+    )
+    assert not res_ms_eq["has_contradiction"]
+    assert res_ms_eq["status"] == "CLEAN"
+
+    # 5. Different units must NOT be compared as equivalent
+    ms_items = extract_structured_numbers("Average API latency was 140 milliseconds.")
+    sec_items = extract_structured_numbers("Average API latency was 140 seconds.")
+    assert ms_items[0]["unit"] == "ms" and sec_items[0]["unit"] == "sec"
+    assert ms_items[0]["norm"] != sec_items[0]["norm"]
+    res_diff_unit = check_contradictions(
+        source_text="Average API latency was 140 milliseconds.",
+        summary_text="Average API latency was 140 seconds.",
+    )
+    assert not res_diff_unit["has_contradiction"]
+
+    # 6. Currency '$4.2 M' preserved cleanly and bare '4.2 M' not misinterpreted as meters
+    res_curr_eq = check_contradictions(
+        source_text="Operating revenue reached $4.2 million.",
+        summary_text="Operating revenue reached $4.2 M.",
+    )
+    assert not res_curr_eq["has_contradiction"]
+
+    res_curr_bad = check_contradictions(
+        source_text="Operating revenue reached $4.2 million.",
+        summary_text="Operating revenue reached $6.5 M.",
+    )
+    assert res_curr_bad["has_contradiction"]
+    assert res_curr_bad["conflicts"][0]["conflict_type"] == "numerical_conflict"
+
+    curr_items = extract_structured_numbers("Operating revenue was $4.2 M.")
+    assert curr_items == [{"raw": "$4.2 M", "norm": "4.2m", "type": "currency"}]
+    bare_m_items = extract_structured_numbers("Value was 4.2 M.")
+    assert bare_m_items[0]["type"] != "measurement"
+
+
 if __name__ == "__main__":
     print("Running Contradiction Service Unit Tests...")
     test_no_contradiction()

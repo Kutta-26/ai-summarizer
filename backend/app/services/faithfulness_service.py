@@ -23,8 +23,14 @@ CURRENCY_PATTERN = re.compile(
     re.IGNORECASE
 )
 MEASUREMENT_PATTERN = re.compile(
-    r"\b\d+(?:\.\d+)?\s*(?:GB|MB|KB|TB|ms|sec|seconds?|minutes?|hours?|days?|weeks?|months?|years?|kg|km|m|cm|mm|pages?|users?|requests?|tokens?|queries|records|rows|bps|kbps|mbps)\b",
-    re.IGNORECASE
+    r"\b(?i:\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s*"
+    r"(?:(?i:GB|gigabytes?|MB|megabytes?|KB|kilobytes?|TB|terabytes?|PB|petabytes?|"
+    r"ms|msecs?|milliseconds?|us|usecs?|microseconds?|ns|nanoseconds?|"
+    r"secs?|seconds?|mins?|minutes?|hrs?|hours?|days?|wks?|weeks?|mos?|months?|yrs?|years?|"
+    r"kg|kilograms?|grams?|km|kilometers?|kilometres?|cm|centimeters?|centimetres?|"
+    r"mm|millimeters?|millimetres?|meters?|metres?|"
+    r"pages?|users?|requests?|tokens?|queries|query|records?|rows?|"
+    r"bps|kbps|mbps|gbps|hz|khz|mhz|ghz)|m)\b"
 )
 YEAR_PATTERN = re.compile(r"\b(?:19|20)\d{2}\b")
 QUARTER_PATTERN = re.compile(r"\bQ[1-4]\s*(?:20\d{2}|19\d{2})?\b", re.IGNORECASE)
@@ -121,32 +127,181 @@ _SENTENCE_INITIAL_DISCOURSE_WORDS = {
     "perhaps", "maybe", "both", "each", "every", "either", "neither",
     "many", "several", "most", "some", "few", "all", "none", "any", "such",
     "other", "another", "certain", "various", "multiple", "numerous",
+    "potential", "prospective",
 }
+
+_NUMBER_WORDS = {
+    "one": "1", "two": "2", "three": "3", "four": "4",
+    "five": "5", "six": "6", "seven": "7", "eight": "8",
+    "nine": "9", "ten": "10", "eleven": "11", "twelve": "12",
+}
+
+# Canonical unit synonyms for unambiguous measurement matching (keeps currency 'm'/'b'/'k' distinct)
+_UNIT_CANONICAL_MAP = {
+    "ms": "ms", "msec": "ms", "msecs": "ms", "millisecond": "ms", "milliseconds": "ms",
+    "us": "us", "usec": "us", "usecs": "us", "microsecond": "us", "microseconds": "us",
+    "ns": "ns", "nanosecond": "ns", "nanoseconds": "ns",
+    "sec": "sec", "secs": "sec", "second": "sec", "seconds": "sec",
+    "min": "min", "mins": "min", "minute": "min", "minutes": "min",
+    "hr": "hr", "hrs": "hr", "hour": "hr", "hours": "hr",
+    "day": "day", "days": "day",
+    "wk": "week", "wks": "week", "week": "week", "weeks": "week",
+    "mo": "month", "mos": "month", "month": "month", "months": "month",
+    "yr": "year", "yrs": "year", "year": "year", "years": "year",
+    "kb": "kb", "kilobyte": "kb", "kilobytes": "kb",
+    "mb": "mb", "megabyte": "mb", "megabytes": "mb",
+    "gb": "gb", "gigabyte": "gb", "gigabytes": "gb",
+    "tb": "tb", "terabyte": "tb", "terabytes": "tb",
+    "pb": "pb", "petabyte": "pb", "petabytes": "pb",
+    "kg": "kg", "kilogram": "kg", "kilograms": "kg",
+    "gram": "gram", "grams": "gram",
+    "km": "km", "kilometer": "km", "kilometers": "km", "kilometre": "km", "kilometres": "km",
+    "cm": "cm", "centimeter": "cm", "centimeters": "cm", "centimetre": "cm", "centimetres": "cm",
+    "mm": "mm", "millimeter": "mm", "millimeters": "mm", "millimetre": "mm", "millimetres": "mm",
+    "m": "meter", "meter": "meter", "meters": "meter", "metre": "meter", "metres": "meter",
+    "page": "page", "pages": "page",
+    "user": "user", "users": "user",
+    "request": "request", "requests": "request",
+    "token": "token", "tokens": "token",
+    "query": "query", "queries": "query",
+    "record": "record", "records": "record",
+    "row": "row", "rows": "row",
+    "bps": "bps", "kbps": "kbps", "mbps": "mbps", "gbps": "gbps",
+    "hz": "hz", "khz": "khz", "mhz": "mhz", "ghz": "ghz",
+}
+
+# Bidirectional unambiguous acronym <-> full-term aliases for entity & evidence matching
+_ACRONYM_TO_EXPANSIONS: Dict[str, Tuple[str, ...]] = {
+    "sla": ("service level agreement", "service-level agreement"),
+    "slas": ("service level agreements", "service-level agreements", "service level agreement"),
+    "slo": ("service level objective", "service-level objective"),
+    "slos": ("service level objectives", "service-level objectives", "service level objective"),
+    "sli": ("service level indicator", "service-level indicator"),
+    "slis": ("service level indicators", "service-level indicators", "service level indicator"),
+    "api": ("application programming interface",),
+    "apis": ("application programming interfaces", "application programming interface"),
+    "sdk": ("software development kit",),
+    "sdks": ("software development kits", "software development kit"),
+    "kpi": ("key performance indicator",),
+    "kpis": ("key performance indicators", "key performance indicator"),
+    "roi": ("return on investment",),
+    "yoy": ("year over year", "year-over-year"),
+    "qoq": ("quarter over quarter", "quarter-over-quarter"),
+    "mom": ("month over month", "month-over-month"),
+    "arr": ("annual recurring revenue",),
+    "mrr": ("monthly recurring revenue",),
+    "nrr": ("net revenue retention",),
+    "ndr": ("net dollar retention",),
+    "ebitda": ("earnings before interest taxes depreciation and amortization",),
+    "cpu": ("central processing unit",),
+    "cpus": ("central processing units", "central processing unit"),
+    "gpu": ("graphics processing unit",),
+    "gpus": ("graphics processing units", "graphics processing unit"),
+    "ram": ("random access memory",),
+    "sql": ("structured query language",),
+    "llm": ("large language model",),
+    "llms": ("large language models", "large language model"),
+    "nlp": ("natural language processing",),
+    "etl": ("extract transform load", "extract, transform, load"),
+    "rbac": ("role based access control", "role-based access control"),
+    "sso": ("single sign on", "single sign-on"),
+    "mfa": ("multi factor authentication", "multi-factor authentication"),
+    "usd": ("us dollar", "us dollars", "u.s. dollar", "u.s. dollars", "united states dollar", "united states dollars"),
+    "gbp": ("british pound", "british pounds"),
+    "eur": ("euro", "euros"),
+}
+
+_EXPANSION_TO_ACRONYMS: Dict[str, Tuple[str, ...]] = {}
+for _acr, _exps in _ACRONYM_TO_EXPANSIONS.items():
+    for _exp in _exps:
+        _norm_exp = re.sub(r"[-\s]+", " ", _exp.lower()).strip()
+        existing = _EXPANSION_TO_ACRONYMS.get(_norm_exp, ())
+        if _acr not in existing:
+            _EXPANSION_TO_ACRONYMS[_norm_exp] = existing + (_acr,)
 
 
 # ============================================================
 # NORMALIZATION HELPERS
 # ============================================================
 
+def parse_measurement_unit(num_str: str) -> Optional[str]:
+    """
+    Extracts and canonicalizes the measurement unit from a numeric/measurement expression
+    (e.g. '140 milliseconds' -> 'ms', '120 users' -> 'user', '$4.2 M' -> None).
+    """
+    if not num_str:
+        return None
+    raw_lower = num_str.lower().strip()
+    is_currency = (
+        any(sym in raw_lower for sym in ("$", "€", "£", "¥"))
+        or bool(re.search(r"\b(?:billion|million|thousand|trillion|usd|eur|gbp|dollars?|cents?)\b", raw_lower))
+    )
+    if is_currency or "%" in raw_lower or re.search(r"\bpercent\b", raw_lower):
+        return None
+    s = raw_lower.replace(",", "").strip()
+    parts_ws = s.split(None, 1)
+    if parts_ws and parts_ws[0] in _NUMBER_WORDS:
+        s = _NUMBER_WORDS[parts_ws[0]] + (" " + parts_ws[1] if len(parts_ws) > 1 else "")
+    m_unit = re.match(r"^(?:\d+(?:\.\d+)?)\s*([a-z]+)$", re.sub(r"\s+", "", s))
+    if not m_unit:
+        return None
+    raw_unit_orig = re.findall(r"[A-Za-z]+$", num_str.strip())
+    if raw_unit_orig and raw_unit_orig[0] == "M":
+        return None
+    return _UNIT_CANONICAL_MAP.get(m_unit.group(1), m_unit.group(1))
+
+
 def normalize_number(num_str: str) -> str:
     """
-    Normalizes a numerical string (stripping currency, lowercasing, converting word multipliers).
+    Normalizes a numerical/measurement string (stripping currency, lowercasing,
+    converting word multipliers and canonicalizing equivalent measurement units).
     Examples:
       '$4.2 million' -> '4.2m'
       '25%' -> '25%'
       '25 percent' -> '25%'
       '1,000' -> '1000'
+      '140 milliseconds' -> '140ms'
+      'four hours' -> '4hr'
     """
     if not num_str:
         return ""
-    s = num_str.lower().strip()
-    s = s.replace(",", "").replace("$", "").replace("€", "").replace("£", "").replace("¥", "").strip()
+    raw_lower = num_str.lower().strip()
+    is_currency = (
+        any(sym in raw_lower for sym in ("$", "€", "£", "¥"))
+        or bool(re.search(r"\b(?:billion|million|thousand|trillion|usd|eur|gbp|dollars?|cents?)\b", raw_lower))
+    )
+    s = raw_lower.replace(",", "").replace("$", "").replace("€", "").replace("£", "").replace("¥", "").strip()
+
+    # Convert leading written small cardinal (e.g. 'four hours' -> '4 hours')
+    parts_ws = s.split(None, 1)
+    if parts_ws and parts_ws[0] in _NUMBER_WORDS:
+        s = _NUMBER_WORDS[parts_ws[0]] + (" " + parts_ws[1] if len(parts_ws) > 1 else "")
+
     s = re.sub(r"\s*percent\b", "%", s)
-    s = re.sub(r"\bmillion\b", "m", s)
-    s = re.sub(r"\bbillion\b", "b", s)
-    s = re.sub(r"\bthousand\b", "k", s)
-    s = re.sub(r"\btrillion\b", "t", s)
+    if is_currency:
+        s = re.sub(r"\bmillion\b", "m", s)
+        s = re.sub(r"\bbillion\b", "b", s)
+        s = re.sub(r"\bthousand\b", "k", s)
+        s = re.sub(r"\btrillion\b", "t", s)
+        s = re.sub(r"\s+", "", s)
+        return s
+
+    # Measurement unit canonicalization (keeps currency 'm'/'b' and bare uppercase 'M' distinct from 'meter')
+    m_unit = re.match(r"^(\d+(?:\.\d+)?)\s*([a-z]+)$", re.sub(r"\s+", "", s))
+    if m_unit:
+        num_part, unit_part = m_unit.group(1), m_unit.group(2)
+        if "." in num_part:
+            num_part = num_part.rstrip("0").rstrip(".") or "0"
+        raw_unit_orig = re.findall(r"[A-Za-z]+$", num_str.strip())
+        if raw_unit_orig and raw_unit_orig[0] == "M":
+            return num_part
+        canonical_unit = _UNIT_CANONICAL_MAP.get(unit_part, unit_part)
+        return f"{num_part}{canonical_unit}"
+
     s = re.sub(r"\s+", "", s)
+    if "." in s:
+        s = re.sub(r"^(\d+\.\d*?[1-9])0+([^\d]|$)", r"\1\2", s)
+        s = re.sub(r"^(\d+)\.0+([^\d]|$)", r"\1\2", s)
     return s
 
 
@@ -259,12 +414,16 @@ def extract_numbers_from_text(text: str) -> List[str]:
             numbers.append(val)
     # 2. Currency
     for m in CURRENCY_PATTERN.finditer(text):
+        if _overlaps(m.start(), m.end()):
+            continue
         val = m.group(0).strip()
         covered_spans.append((m.start(), m.end()))
         if val not in numbers:
             numbers.append(val)
     # 3. Measurements with units
     for m in MEASUREMENT_PATTERN.finditer(text):
+        if _overlaps(m.start(), m.end()):
+            continue
         val = m.group(0).strip()
         covered_spans.append((m.start(), m.end()))
         if val not in numbers:
@@ -380,26 +539,234 @@ def extract_entities_from_text(text: str) -> List[str]:
     return entities
 
 
-def _is_section_heading(raw_line: str) -> bool:
+_AUX_MODAL_VERBS = {
+    "is", "are", "was", "were", "am", "be", "been", "being",
+    "has", "have", "had", "do", "does", "did",
+    "can", "could", "will", "would", "shall", "should", "might", "must",
+}
+
+_STRONG_FINITE_VERBS = {
+    "acquired", "acquires", "announced", "announces", "achieved", "achieves",
+    "approved", "became", "becomes", "began", "begins", "bought", "buys",
+    "built", "builds", "completed", "completes", "confirmed", "confirms",
+    "contains", "continued", "continues", "created", "creates",
+    "decreased", "decreases", "declined", "declines", "delivered", "delivers",
+    "deployed", "deploys", "developed", "develops", "doubled", "doubles",
+    "dropped", "earned", "earns", "employed", "employs", "enabled", "enables",
+    "established", "establishes", "exceeded", "exceeds", "expanded", "expands",
+    "failed", "fails", "fell", "founded", "founds", "generated", "generates",
+    "grew", "halved", "halves", "held", "hired", "hires",
+    "improved", "improves", "included", "includes", "increased", "increases",
+    "indicated", "indicates", "introduced", "introduces", "invested", "invests",
+    "joined", "joins", "launched", "launches", "led", "lost", "made",
+    "maintained", "maintains", "merged", "merges", "migrated", "migrates",
+    "missed", "misses", "moved", "named", "noted", "observed", "offered",
+    "operated", "operates", "owned", "owns", "paid", "partnered", "partners",
+    "posted", "prevented", "prevents", "processed", "produced", "produces",
+    "provided", "provides", "published", "publishes", "raised", "raises",
+    "reached", "reaches", "recorded", "reduced", "reduces", "rejected",
+    "released", "remained", "remains", "replaced", "replaces", "reported",
+    "requires", "resolved", "resolves", "rose", "served", "showed", "signed",
+    "sold", "spent", "started", "stated", "supported", "surpassed",
+    "took", "triggered", "tripled", "verified", "warned", "won", "wrote",
+}
+
+_PRE_NOMINAL_MODIFIER_BLOCKERS = {
+    "a", "an", "the", "and", "or", "for", "of", "with", "by", "in", "on", "to",
+    "no", "new", "key", "major", "minor", "other",
+}
+
+_CLOSED_CLASS_FUNCTION_WORDS = {
+    "a", "an", "the", "and", "or", "but", "nor", "for", "of", "on", "in", "to",
+    "at", "by", "with", "from", "into", "over", "under", "per", "vs", "via",
+    "as", "than", "across", "through", "between", "among", "within", "without",
+    "toward", "towards", "upon", "about", "around", "near", "against",
+}
+
+_HEADING_MODIFIER_OR_NOUN_WORDS = {
+    "quarterly", "annual", "monthly", "weekly", "daily", "regional", "global",
+    "local", "internal", "external", "key", "core", "new", "old", "major", "minor",
+    "total", "average", "overall", "current", "recent", "future", "technical",
+    "financial", "strategic", "operational", "executive", "customer", "enterprise",
+    "platform", "system", "summary", "overview", "snapshot", "highlights",
+    "takeaways", "conclusions", "steps", "mitigations", "recommendations",
+    "project", "program", "product", "service", "business", "market", "revenue",
+    "sales", "cost", "price", "margin", "growth", "performance", "reliability",
+    "engineering", "support", "security", "compliance", "infrastructure",
+    "architecture", "data", "analytics", "changes", "updates", "operations",
+    "services", "systems", "clusters", "teams", "users", "customers", "clients",
+    "products", "plans", "risks", "benefits", "costs", "issues", "trends",
+    "notes", "details", "reports", "results", "findings", "metrics", "benchmarks",
+    "agenda", "scope", "context", "background", "introduction", "roadmap",
+}
+
+_CLAUSE_PREPOSITION_TRIGGERS = {
+    "in", "on", "at", "to", "for", "with", "from", "over", "under", "across",
+    "against", "into", "through", "after", "before", "during", "by",
+}
+
+# Base-form action verbs typical of executive recommendations / next steps
+_IMPERATIVE_ACTION_VERBS = {
+    "accelerate", "address", "adopt", "allocate", "apply", "assess", "audit",
+    "automate", "avoid", "balance", "benchmark", "clarify", "collaborate",
+    "consolidate", "continue", "coordinate", "cultivate", "define", "diversify",
+    "document", "elevate", "empower", "encourage", "enforce", "engage",
+    "enhance", "ensure", "establish", "evaluate", "execute", "expand",
+    "expedite", "explore", "focus", "foster", "govern", "harden", "harness",
+    "identify", "implement", "improve", "incentivize", "increase", "integrate",
+    "invest", "investigate", "keep", "leverage", "limit", "maintain",
+    "maximize", "minimize", "mitigate", "modernize", "monitor", "optimize",
+    "organize", "prioritize", "publish", "pursue", "reassess", "rebalance",
+    "reduce", "refine", "reinforce", "remediate", "restructure", "retain",
+    "review", "revise", "scale", "schedule", "secure", "standardize",
+    "streamline", "strengthen", "sustain", "track", "train", "use", "utilize",
+    "validate", "verify",
+}
+
+_DECLARATIVE_FOLLOWUP_VERBS = {
+    "is", "are", "was", "were", "has", "have", "had", "did", "does",
+    "will", "would", "can", "could", "should", "may", "might", "must",
+    "grew", "fell", "rose", "dropped", "reached", "reported", "acquired",
+    "announced", "launched", "declined", "showed", "indicated", "confirmed",
+    "accounted", "contributed", "emphasized", "drove", "hurt", "raised",
+    "boosted", "cut", "hit", "cost", "led", "made", "took", "gave", "came",
+    "went", "saw", "found", "lost", "won", "built", "spent", "paid", "held",
+    "kept", "remained", "became", "stayed", "caused", "triggered", "generated",
+    "produced", "delivered", "reduced", "improved", "increased", "decreased",
+    "expanded", "spiked", "surged", "slowed", "shifted", "exceeded", "affected",
+    "impacted", "disrupted", "undermined", "helped", "enabled", "allowed",
+    "forced", "required", "resulted", "occurred", "emerged", "slumped",
+    "jumped", "climbed", "shrank", "outpaced", "beat", "sold",
+}
+
+_IMPERATIVE_NOUN_SUBJECT_FOLLOWERS = {
+    "of", "in", "into", "is", "are", "was", "were", "has", "have", "had",
+    "rates", "ratios", "levels", "costs", "metrics", "numbers",
+    "scores", "volumes", "counts", "growth", "findings", "results",
+    "data", "teams", "notes",
+}
+
+_DETERMINER_MODIFIER_BEFORE_PARTICIPLE = {
+    "the", "a", "an", "this", "that", "these", "those", "their", "our",
+    "its", "your", "my", "any", "all", "some", "new", "to", "with",
+    "under", "for", "of", "on", "and", "or",
+}
+
+
+def _unwrap_markdown_emphasis(text: str) -> str:
+    """Strips outer bold/italic Markdown delimiters while preserving internal text and punctuation."""
+    s = text.strip()
+    colon_suffix = ""
+    if s.endswith(":") and not (s.endswith(":**") or s.endswith(":__")):
+        colon_suffix = ":"
+        s = s[:-1].rstrip()
+
+    for delim in ("**", "__"):
+        if len(s) > len(delim) * 2 and s.startswith(delim) and s.endswith(delim):
+            inner = s[len(delim):-len(delim)].strip()
+            if delim not in inner:
+                s = inner
+                break
+
+    return f"{s}{colon_suffix}".strip()
+
+
+def _has_sentence_punctuation(raw_text: str, unwrapped_text: str) -> bool:
+    """Returns True if text terminates with sentence punctuation (.!?), including inside bold wrappers."""
+    for candidate in (raw_text.strip(), unwrapped_text.strip()):
+        if not candidate:
+            continue
+        if candidate[-1] in ".!?":
+            # Avoid treating trailing abbreviations like 'U.S.' as full sentences
+            if not re.search(r"(?:^|\s)(?:[A-Za-z]\.){2,}$", candidate):
+                return True
+    return False
+
+
+def _has_sentence_structure(text: str) -> bool:
     """
-    Returns True if raw_line is a pure Markdown/structural section heading rather than a factual claim.
-    Preserves bold-wrapped factual sentences that contain sentence-ending punctuation or quantitative metrics.
+    Detects grammatical clause/sentence structure (subject + finite verb/auxiliary, or
+    structural SVO/SVC predicate tokens between subject and complement), ensuring bold factual
+    sentences with known or unfamiliar verbs are checked while preserving noun-phrase headings.
     """
-    stripped = raw_line.strip()
+    cleaned = _unwrap_markdown_emphasis(text)
+    raw_tokens = [(m.group(0), m.start()) for m in re.finditer(r"[A-Za-z0-9']+", cleaned)]
+    if len(raw_tokens) < 3:
+        return False
+
+    for idx in range(1, len(raw_tokens)):
+        tok, start_pos = raw_tokens[idx]
+        tok_low = tok.lower()
+        prev_low = raw_tokens[idx - 1][0].lower()
+
+        # Skip modifiers directly preceded by determiners, prepositions, or '&' / '/' symbols
+        between = cleaned[raw_tokens[idx - 1][1] + len(raw_tokens[idx - 1][0]):start_pos]
+        if any(sym in between for sym in ("&", "/", "-")):
+            continue
+        if prev_low in _PRE_NOMINAL_MODIFIER_BLOCKERS:
+            continue
+
+        # Handle 'may': only modal if lowercase or not followed by day/year
+        if tok_low == "may":
+            next_tok = raw_tokens[idx + 1][0] if idx + 1 < len(raw_tokens) else ""
+            if tok.islower() or not re.match(r"^(?:\d{1,2}|(?:19|20)\d{2})$", next_tok):
+                return True
+            continue
+
+        if tok_low in _AUX_MODAL_VERBS:
+            return True
+
+        if tok.islower():
+            if tok_low in _STRONG_FINITE_VERBS:
+                return True
+            if re.match(r"^[a-z]{3,}ed$", tok):
+                return True
+
+            # Conservative structural SVO / SVC rule for unfamiliar verbs without punctuation:
+            # A lowercase non-function, non-heading word in predicate position (1 <= idx < len - 1)
+            # either inflected as 3rd-person singular -s/-es or connecting a subject directly to a
+            # capitalized entity / determiner / clause complement.
+            if idx < len(raw_tokens) - 1 and tok_low not in (_CLOSED_CLASS_FUNCTION_WORDS | _HEADING_MODIFIER_OR_NOUN_WORDS):
+                next_tok = raw_tokens[idx + 1][0]
+                is_finite_3sg = (
+                    len(tok) >= 4
+                    and tok.endswith("s")
+                    and not tok_low.endswith(("ss", "us", "is", "ics", "ness", "less", "ous"))
+                )
+                connects_to_complement = (
+                    (len(next_tok) >= 2 and next_tok[0].isupper())
+                    or next_tok.lower() in {"the", "a", "an", "this", "that", "these", "those", "its", "their", "our"}
+                    or (
+                        idx + 2 < len(raw_tokens)
+                        and next_tok.lower() in _CLAUSE_PREPOSITION_TRIGGERS
+                    )
+                    or bool(re.match(r"^[a-z]{4,}ly$", next_tok))
+                )
+                if is_finite_3sg or connects_to_complement:
+                    return True
+        elif tok.istitle():
+            # Allow Title-Case detection only for unambiguous verbs in non-final clause positions
+            if tok_low in _STRONG_FINITE_VERBS and idx < len(raw_tokens) - 1:
+                return True
+
+    return False
+
+
+def _is_standalone_heading_label(candidate: str) -> bool:
+    """
+    Checks whether a non-bullet phrase (already known not to be a list/table item)
+    is a structural Markdown/colon heading rather than a grammatical sentence.
+    """
+    stripped = candidate.strip()
     if not stripped:
         return False
-    # Never skip list items or markdown table rows
-    if re.match(r"^(?:[-*•]|\d+[.)])\s+", stripped):
-        return False
-    if stripped.startswith("|") and stripped.endswith("|"):
-        return False
-    # Never skip lines ending with sentence punctuation or containing quantitative metrics
-    if stripped[-1] in ".!?":
+    unwrapped = _unwrap_markdown_emphasis(stripped)
+    if _has_sentence_punctuation(stripped, unwrapped):
         return False
     if (
-        PERCENTAGE_PATTERN.search(stripped)
-        or CURRENCY_PATTERN.search(stripped)
-        or MEASUREMENT_PATTERN.search(stripped)
+        PERCENTAGE_PATTERN.search(unwrapped)
+        or CURRENCY_PATTERN.search(unwrapped)
+        or MEASUREMENT_PATTERN.search(unwrapped)
     ):
         return False
 
@@ -407,26 +774,127 @@ def _is_section_heading(raw_line: str) -> bool:
     if re.match(r"^#{1,6}\s+\S+", stripped):
         return True
     # 2. Standalone bold heading line (e.g. "**CloudCorp Q1 2026 Snapshot**", "**Key Takeaways:**")
-    if re.match(r"^\*\*[^*\n]+\*\*:?$", stripped) and len(stripped.split()) <= 10:
-        return True
+    if re.match(r"^\*\*[^*\n]+\*\*:?$", stripped) and len(unwrapped.split()) <= 10:
+        return not _has_sentence_structure(unwrapped)
     # 3. Short plain colon-terminated subheading (e.g. "Key Takeaways:")
-    if stripped.endswith(":") and len(stripped.split()) <= 6:
-        return True
+    if unwrapped.endswith(":") and len(unwrapped.split()) <= 6:
+        return not _has_sentence_structure(unwrapped.rstrip(":"))
     return False
 
 
-def extract_claims(summary_text: str) -> List[Dict[str, Any]]:
+def _is_section_heading(raw_line: str) -> bool:
+    """
+    Returns True if raw_line is a pure Markdown/structural section heading or bold list subheading
+    rather than a factual claim. Preserves bold factual sentences (with or without punctuation/metrics)
+    and all genuine factual bullet claims.
+    """
+    stripped = raw_line.strip()
+    if not stripped:
+        return False
+    if stripped.startswith("|") and stripped.endswith("|"):
+        return False
+
+    # List items / bullets: only treat pure bold/colon category labels (e.g. '- **Revenue & Growth**')
+    # as headings; preserve all factual bullets (e.g. '- **Telemetry Migration**: ...', '- 99 centers...').
+    bullet_match = re.match(r"^(?:[-*•]|\d+[.)])\s+(.+)$", stripped)
+    if bullet_match:
+        item_body = bullet_match.group(1).strip()
+        if re.match(r"^#{1,6}\s+\S+", item_body):
+            return _is_standalone_heading_label(item_body)
+        if re.match(r"^\*\*[^*\n]+\*\*:?$", item_body) or (item_body.endswith(":") and len(item_body.split()) <= 6):
+            return _is_standalone_heading_label(item_body)
+        return False
+
+    return _is_standalone_heading_label(stripped)
+
+
+def _is_imperative_recommendation(cleaned_sentence: str) -> bool:
+    """
+    Returns True when a cleaned sentence is syntactically a prescriptive recommendation/action item
+    (e.g. 'Continue disciplined hiring...', 'Leverage the 114% retention momentum to upsell...')
+    rather than a declarative factual assertion (e.g. 'Focus on reliability drove revenue growth of 15%.').
+    """
+    s = re.sub(
+        r"^(?:recommendation|recommended\s+action|action\s+item|next\s+steps?|suggested\s+action)\s*:\s*",
+        "",
+        cleaned_sentence.strip(),
+        flags=re.IGNORECASE,
+    )
+    tokens = re.findall(r"[A-Za-z0-9'-]+", s)
+    if len(tokens) < 3:
+        return False
+
+    first_low = tokens[0].lower()
+    if first_low not in _IMPERATIVE_ACTION_VERBS:
+        return False
+
+    second_low = tokens[1].lower()
+    if second_low in _IMPERATIVE_NOUN_SUBJECT_FOLLOWERS:
+        return False
+
+    # Any finite declarative verb in the clause indicates a subject-verb factual statement, not an imperative
+    in_infinitive_purpose = False
+    for idx in range(1, len(tokens)):
+        tok_low = tokens[idx].lower()
+        prev_low = tokens[idx - 1].lower()
+        if prev_low == "to" and tok_low in _IMPERATIVE_ACTION_VERBS | {"upsell", "sell", "serve", "deliver", "help", "protect", "boost", "grow", "drive"}:
+            in_infinitive_purpose = True
+            continue
+        if in_infinitive_purpose and idx < len(tokens) - 1 and re.match(r"^[a-z]{3,}ed$", tokens[idx]):
+            # Inside an infinitive purpose phrase (e.g. 'to upsell advanced enterprise services'), '-ed' before nouns is adjectival
+            continue
+        if tok_low in _DECLARATIVE_FOLLOWUP_VERBS and prev_low not in _DETERMINER_MODIFIER_BEFORE_PARTICIPLE:
+            return False
+        if (
+            idx >= 2
+            and re.match(r"^[a-z]{3,}ed$", tokens[idx])
+            and prev_low not in _DETERMINER_MODIFIER_BEFORE_PARTICIPLE
+        ):
+            return False
+
+    return True
+
+
+def _strip_leading_imperative_entity(sentence: str, entities: List[str]) -> List[str]:
+    """Removes or trims the leading imperative verb from extracted entities on imperative sentences."""
+    tokens = re.findall(r"[A-Za-z0-9'-]+", sentence.strip())
+    if not tokens:
+        return entities
+    first = tokens[0]
+    if first.lower() not in _IMPERATIVE_ACTION_VERBS or not _is_plain_title_case(first):
+        return entities
+
+    cleaned: List[str] = []
+    prefix_lower = f"{first.lower()} "
+    for ent in entities:
+        ent_low = ent.lower()
+        if ent_low == first.lower():
+            continue
+        if ent_low.startswith(prefix_lower):
+            trimmed = ent[len(first) + 1:].strip()
+            if trimmed:
+                cleaned.append(trimmed)
+        else:
+            cleaned.append(ent)
+    return cleaned
+
+
+def extract_claims(
+    summary_text: str,
+    include_imperatives: bool = False,
+) -> List[Dict[str, Any]]:
     """
     Extracts structured factual claims from summary text.
     Decomposes paragraphs, lists, and table rows into discrete claims,
-    excluding pure section headings and boilerplate lines.
+    excluding pure section headings, boilerplate lines, and (unless include_imperatives=True)
+    prescriptive imperative recommendations.
     """
     if not summary_text or not summary_text.strip():
         return []
 
     claims = []
     raw_lines = summary_text.splitlines()
-    sentences = []
+    sentences: List[Tuple[str, bool]] = []
 
     for line in raw_lines:
         line_clean = line.strip()
@@ -437,18 +905,24 @@ def extract_claims(summary_text: str) -> List[Dict[str, Any]]:
         if line_clean.startswith("|") and line_clean.endswith("|"):
             cleaned_row = clean_sentence_for_claim(line_clean)
             if is_factual_claim(cleaned_row):
-                sentences.append(cleaned_row)
+                sentences.append((cleaned_row, False))
             continue
         parts = re.split(r"(?<=[.!?])\s+", line_clean)
         for part in parts:
             cleaned_part = clean_sentence_for_claim(part)
-            if is_factual_claim(cleaned_part):
-                sentences.append(cleaned_part)
+            if not is_factual_claim(cleaned_part):
+                continue
+            is_imp = _is_imperative_recommendation(cleaned_part)
+            if is_imp and not include_imperatives:
+                continue
+            sentences.append((cleaned_part, is_imp))
 
-    for sent in sentences:
+    for sent, is_imp in sentences:
         numbers = extract_numbers_from_text(sent)
         dates = extract_dates_from_text(sent)
         entities = extract_entities_from_text(sent)
+        if is_imp:
+            entities = _strip_leading_imperative_entity(sent, entities)
 
         if numbers:
             claim_type = "quantitative"
@@ -459,13 +933,16 @@ def extract_claims(summary_text: str) -> List[Dict[str, Any]]:
         else:
             claim_type = "factual"
 
-        claims.append({
+        claim_entry: Dict[str, Any] = {
             "claim": sent,
             "type": claim_type,
             "numbers": numbers,
             "dates": dates,
-            "entities": entities
-        })
+            "entities": entities,
+        }
+        if is_imp:
+            claim_entry["is_imperative_recommendation"] = True
+        claims.append(claim_entry)
 
     return claims
 
@@ -493,11 +970,89 @@ def segment_source_into_evidence_units(source_text: str) -> List[str]:
     return units if units else [source_text.strip()]
 
 
+def _normalize_entity_phrase(text: str) -> str:
+    """Normalizes hyphens and internal whitespace for entity alias lookups."""
+    return re.sub(r"[-\s]+", " ", text.lower().strip())
+
+
+def _get_entity_equivalents(entity: str) -> List[str]:
+    """
+    Returns safe, unambiguous surface variants and bidirectional acronym/expansion
+    equivalents for an entity (e.g. 'SLA' <-> 'service level agreement').
+    """
+    cleaned = entity.strip()
+    variants: List[str] = [cleaned]
+    lower = cleaned.lower()
+    norm_phrase = _normalize_entity_phrase(cleaned)
+
+    # All-caps plural acronym singularization (e.g. 'SLAs' -> 'SLA', 'APIs' -> 'API'),
+    # preserving mixed-case proper names like 'OrionSystems'.
+    acr_plural = re.match(r"^([A-Z]{2,})s$", cleaned)
+    if acr_plural:
+        variants.append(acr_plural.group(1))
+
+    # Acronym -> full expansion(s)
+    for exp in _ACRONYM_TO_EXPANSIONS.get(lower, ()):
+        variants.append(exp)
+    if acr_plural:
+        for exp in _ACRONYM_TO_EXPANSIONS.get(acr_plural.group(1).lower(), ()):
+            variants.append(exp)
+
+    # Full phrase -> acronym(s)
+    for acr in _EXPANSION_TO_ACRONYMS.get(norm_phrase, ()):
+        variants.append(acr)
+
+    # Allow hyphenated <-> space-separated multi-word variants (e.g. 'service-level agreement')
+    if "-" in cleaned:
+        variants.append(cleaned.replace("-", " "))
+
+    deduped: List[str] = []
+    seen = set()
+    for v in variants:
+        k = v.lower()
+        if k and k not in seen:
+            seen.add(k)
+            deduped.append(v)
+    return deduped
+
+
+def _entity_matches_text(entity: str, text: str) -> bool:
+    """Returns True if entity or any unambiguous equivalent appears in text with word boundaries."""
+    if not entity or not text:
+        return False
+    norm_text = re.sub(r"\s+", " ", text)
+    hyphen_relaxed_text = re.sub(r"-", " ", norm_text)
+    for variant in _get_entity_equivalents(entity):
+        pattern = r"(?<!\w)" + re.escape(variant) + r"(?!\w)"
+        if re.search(pattern, norm_text, re.IGNORECASE) or re.search(pattern, hyphen_relaxed_text, re.IGNORECASE):
+            return True
+    return False
+
+
+def _normalize_equivalents_for_similarity(text: str) -> str:
+    """
+    Canonicalizes safe unit abbreviations and unambiguous acronyms before lexical similarity scoring,
+    preventing formatting differences (e.g. '140 ms' vs '140 milliseconds', 'SLA' vs 'service level agreement')
+    from artificially depressing overlap scores.
+    """
+    s = re.sub(r"\b(?:millisecond|milliseconds|msec|msecs)\b", "ms", text, flags=re.IGNORECASE)
+    s = re.sub(r"\b(?:microsecond|microseconds|usec|usecs)\b", "us", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b(?:second|seconds|secs)\b", "sec", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b(?:minute|minutes|mins)\b", "min", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b(?:hour|hours|hrs)\b", "hr", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bservice[-\s]+level\s+agreements?\b", "sla", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bkey\s+performance\s+indicators?\b", "kpi", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bapplication\s+programming\s+interfaces?\b", "api", s, flags=re.IGNORECASE)
+    s = re.sub(r"\byear[-\s]+over[-\s]+year\b", "yoy", s, flags=re.IGNORECASE)
+    return s
+
+
 def _extract_content_tokens(text: str) -> set:
     """Extracts meaningful non-numeric, non-stopword lexical tokens for topic alignment."""
     non_content = COMMON_WORDS | SENTENCE_STARTER_WORDS
+    canonical = _normalize_equivalents_for_similarity(text)
     tokens = set()
-    for tok in re.findall(r"[a-zA-Z]{3,}", text.lower()):
+    for tok in re.findall(r"[a-zA-Z]{3,}", canonical.lower()):
         if tok not in non_content:
             tokens.add(tok)
     return tokens
@@ -513,16 +1068,17 @@ def find_candidate_evidence(
     Returns ranked list of (passage, similarity_score).
     """
     claim_text = claim["claim"]
-    claim_numbers = set(normalize_number(n) for n in claim.get("numbers", []))
+    claim_norm = _normalize_equivalents_for_similarity(claim_text)
     claim_dates = set(normalize_date(d) for d in claim.get("dates", []))
-    claim_entities = set(e.lower() for e in claim.get("entities", []))
+    claim_entities = claim.get("entities", [])
     claim_content_tokens = _extract_content_tokens(claim_text)
 
     scored_units = []
 
     for unit in evidence_units:
-        seq_sim = compute_sequence_similarity(claim_text, unit)
-        jaccard, cont_claim, cont_unit = compute_token_overlap(claim_text, unit)
+        unit_norm = _normalize_equivalents_for_similarity(unit)
+        seq_sim = compute_sequence_similarity(claim_norm, unit_norm)
+        jaccard, cont_claim, cont_unit = compute_token_overlap(claim_norm, unit_norm)
 
         base_sim = (0.45 * seq_sim) + (0.35 * jaccard) + (0.20 * cont_claim)
         combined_sim = base_sim
@@ -560,12 +1116,11 @@ def find_candidate_evidence(
                 if matching_dates:
                     combined_sim += 0.20 * (len(matching_dates) / len(claim_dates))
 
-            # Entity overlap bonus
-            unit_entities = set(e.lower() for e in extract_entities_from_text(unit))
+            # Entity overlap bonus (including safe acronym <-> expansion equivalents)
             if claim_entities:
-                matching_entities = claim_entities.intersection(unit_entities)
+                matching_entities = sum(1 for e in claim_entities if _entity_matches_text(e, unit))
                 if matching_entities:
-                    combined_sim += 0.15 * (len(matching_entities) / len(claim_entities))
+                    combined_sim += 0.15 * (matching_entities / len(claim_entities))
 
         normalized_score = min(1.0, combined_sim)
         if normalized_score > 0.15:
@@ -581,8 +1136,10 @@ def find_candidate_evidence(
 
 def _contextual_similarity(claim_text: str, passage_text: str) -> float:
     """Computes lexical/structural similarity excluding numeric/date bonus bias."""
-    seq_sim = compute_sequence_similarity(claim_text, passage_text)
-    jaccard, cont_claim, _ = compute_token_overlap(claim_text, passage_text)
+    claim_norm = _normalize_equivalents_for_similarity(claim_text)
+    passage_norm = _normalize_equivalents_for_similarity(passage_text)
+    seq_sim = compute_sequence_similarity(claim_norm, passage_norm)
+    jaccard, cont_claim, _ = compute_token_overlap(claim_norm, passage_norm)
     return (0.45 * seq_sim) + (0.35 * jaccard) + (0.20 * cont_claim)
 
 
@@ -732,8 +1289,7 @@ def validate_entities(
         entity_clean = entity.strip()
         if entity_clean.lower() in non_entity_vocab:
             continue
-        pattern = r"(?<!\w)" + re.escape(entity_clean) + r"(?!\w)"
-        if re.search(pattern, source_text, re.IGNORECASE):
+        if _entity_matches_text(entity_clean, source_text):
             continue
 
         return (
@@ -1017,7 +1573,7 @@ def check_faithfulness(
             "claims": []
         }
 
-    extracted_claims = extract_claims(summary_text)
+    extracted_claims = extract_claims(summary_text, include_imperatives=True)
 
     if not extracted_claims:
         return {
@@ -1036,13 +1592,65 @@ def check_faithfulness(
     verified_claims = []
     unresolved_claims_indices = []
 
-    for idx, claim in enumerate(extracted_claims):
+    for claim in extracted_claims:
         candidate_evidence = find_candidate_evidence(claim, evidence_units)
+        if claim.get("is_imperative_recommendation"):
+            # Safe screening path for prescriptive recommendations:
+            # Exclude genuine recommendations from factual claim scoring when grounded/harmless,
+            # while still flagging any fabricated entity, number, or date.
+            num_ok, num_reason, num_ev = validate_numerics(
+                claim.get("numbers", []),
+                candidate_evidence,
+                source_text,
+                claim_text=claim["claim"],
+            )
+            if not num_ok:
+                verified_claims.append({
+                    "claim": claim["claim"],
+                    "status": "UNSUPPORTED",
+                    "evidence": num_ev or (candidate_evidence[0][0] if candidate_evidence else None),
+                    "confidence": 0.98,
+                    "claim_type": claim["type"],
+                    "reason": num_reason,
+                })
+                continue
+            date_ok, date_reason, date_ev = validate_dates(
+                claim.get("dates", []),
+                candidate_evidence,
+                source_text,
+            )
+            if not date_ok:
+                verified_claims.append({
+                    "claim": claim["claim"],
+                    "status": "UNSUPPORTED",
+                    "evidence": date_ev or (candidate_evidence[0][0] if candidate_evidence else None),
+                    "confidence": 0.98,
+                    "claim_type": claim["type"],
+                    "reason": date_reason,
+                })
+                continue
+            ent_ok, ent_reason, ent_ev = validate_entities(
+                claim.get("entities", []),
+                candidate_evidence,
+                source_text,
+            )
+            if not ent_ok:
+                verified_claims.append({
+                    "claim": claim["claim"],
+                    "status": "UNSUPPORTED",
+                    "evidence": ent_ev or (candidate_evidence[0][0] if candidate_evidence else None),
+                    "confidence": 0.95,
+                    "claim_type": claim["type"],
+                    "reason": ent_reason,
+                })
+            continue
+
         verified = verify_single_claim(claim, candidate_evidence, source_text)
+        out_idx = len(verified_claims)
         verified_claims.append(verified)
 
         if use_llm and verified["status"] in {"UNCERTAIN", "PARTIALLY_SUPPORTED"}:
-            unresolved_claims_indices.append(idx)
+            unresolved_claims_indices.append(out_idx)
 
     if use_llm and unresolved_claims_indices:
         unresolved_subset = [verified_claims[i] for i in unresolved_claims_indices]

@@ -452,6 +452,327 @@ def test_hierarchical_heading_and_together_regression():
         assert faith_bad["status"] == "LOW"
 
 
+# 26. Regression: Bold factual sentences (with/without metrics, dates, punctuation) checked; genuine headings excluded
+def test_bold_factual_sentences_verified_with_and_without_metrics_dates_punctuation():
+    from fastapi.testclient import TestClient
+    from main import app
+
+    source = (
+        "CloudCorp expanded regional infrastructure in Europe and deployed Kubernetes "
+        "across three availability zones during Q1 2026."
+    )
+
+    # Exact live reproduction without metrics or dates (punctuation inside bold)
+    res_punct = check_faithfulness(source_text=source, summary_text="**OrionSystems acquired CloudCorp in Europe.**")
+    assert res_punct["claims_checked"] == 1
+    assert res_punct["unsupported_claims"] == 1
+    assert res_punct["status"] == "LOW"
+    assert "OrionSystems" in res_punct["claims"][0]["reason"]
+
+    # Also verify via /check-faithfulness API endpoint
+    api_client = TestClient(app)
+    api_resp = api_client.post(
+        "/check-faithfulness",
+        data={
+            "source_text": source,
+            "summary_text": "**OrionSystems acquired CloudCorp in Europe.**",
+            "use_llm": "false",
+        },
+    )
+    assert api_resp.status_code == 200
+    assert api_resp.json()["claims_checked"] == 1
+    assert api_resp.json()["status"] == "LOW"
+
+    # Bold factual sentence WITHOUT punctuation, metrics, or dates
+    res_no_punct = check_faithfulness(source_text=source, summary_text="**OrionSystems acquired CloudCorp in Europe**")
+    assert res_no_punct["claims_checked"] == 1
+    assert res_no_punct["unsupported_claims"] == 1
+    assert res_no_punct["status"] == "LOW"
+    assert "OrionSystems" in res_no_punct["claims"][0]["reason"]
+
+    # Bold factual sentence WITH Title-Case finite verb and no punctuation
+    res_title_verb = check_faithfulness(source_text=source, summary_text="**OrionSystems Acquired CloudCorp in Europe**")
+    assert res_title_verb["claims_checked"] == 1
+    assert res_title_verb["unsupported_claims"] == 1
+    assert res_title_verb["status"] == "LOW"
+
+    # Bold factual sentence WITH date and no punctuation/metric
+    res_date = check_faithfulness(source_text=source, summary_text="**OrionSystems acquired CloudCorp in Q1 2026**")
+    assert res_date["claims_checked"] == 1
+    assert res_date["unsupported_claims"] == 1
+    assert res_date["status"] == "LOW"
+
+    # Bold factual grounded sentence WITHOUT punctuation or metrics
+    res_true = check_faithfulness(
+        source_text=source,
+        summary_text="**CloudCorp deployed Kubernetes across three availability zones**",
+    )
+    assert res_true["claims_checked"] == 1
+    assert res_true["supported_claims"] == 1
+    assert res_true["unsupported_claims"] == 0
+    assert res_true["status"] == "HIGH"
+
+    # Bold factual sentence WITH unfamiliar verbs and NO punctuation, metrics, or dates
+    for unfamiliar_bold in (
+        "**OrionSystems sells CloudCorp in Europe**",
+        "**OrionSystems beats CloudCorp in benchmarks**",
+        "**OrionSystems frobnicates telemetry globally**",
+        "**Customers prefer OrionSystems over competitors**",
+    ):
+        res_unfam = check_faithfulness(source_text=source, summary_text=unfamiliar_bold)
+        assert res_unfam["claims_checked"] == 1
+        assert res_unfam["unsupported_claims"] == 1
+        assert res_unfam["status"] == "LOW"
+
+    res_unfam_uncertain = check_faithfulness(
+        source_text=source,
+        summary_text="**Customers prefer CloudCorp over competitors**",
+    )
+    assert res_unfam_uncertain["claims_checked"] == 1
+    assert res_unfam_uncertain["supported_claims"] == 0
+    assert res_unfam_uncertain["status"] == "LOW"
+
+    # Bold metric claim without punctuation
+    res_metric_no_punct = check_faithfulness(
+        source_text=source,
+        summary_text="**Operating revenue reached $9.5 million**",
+    )
+    assert res_metric_no_punct["claims_checked"] == 1
+    assert res_metric_no_punct["unsupported_claims"] == 1
+    assert res_metric_no_punct["status"] == "LOW"
+
+    # Negative controls: genuine Markdown & bold section headings still excluded
+    headings_summary = (
+        "**CloudCorp Q1 2026 Snapshot**\n\n"
+        "## Financial Performance Highlights\n\n"
+        "**Platform Reliability and Customer Engineering**\n\n"
+        "**Proposed Architecture Changes**\n\n"
+        "**Key Risks & Mitigations**\n\n"
+        "**Summary of the project results**\n\n"
+        "**Key Takeaways:**\n\n"
+        "CloudCorp deployed Kubernetes across three availability zones during Q1 2026."
+    )
+    res_headings = check_faithfulness(source_text=source, summary_text=headings_summary)
+    assert res_headings["claims_checked"] == 1
+    assert res_headings["supported_claims"] == 1
+    assert res_headings["unsupported_claims"] == 0
+    assert res_headings["status"] == "HIGH"
+
+
+# 27. Regression: Executive-bullet subheadings & imperative recommendations excluded while factual bullets remain checked
+def test_executive_bullet_subheadings_and_imperatives_vs_factual_bullets():
+    source = (
+        "CloudCorp reported $4.2 million in operating revenue during Q1 2026, a 25% year-over-year increase. "
+        "Operating margin improved to 18% through infrastructure optimization, and net dollar retention held at 114%. "
+        "The engineering team migrated core telemetry pipelines to managed Kubernetes clusters across three availability zones."
+    )
+    exec_bullets = (
+        "**CloudCorp Q1 2026 Executive Summary**\n\n"
+        "- **Revenue & Growth**\n"
+        "  - Operating revenue reached $4.2 million, a 25% year-over-year increase.\n"
+        "- **Profitability & Efficiency**\n"
+        "  - Operating margin improved to 18% through infrastructure optimization.\n"
+        "- **Platform Reliability**\n"
+        "  - Core telemetry pipelines migrated to managed Kubernetes clusters across three availability zones.\n"
+        "- **Strategic Focus & Next Steps**\n"
+        "  - Continue disciplined hiring and maintain predictable recurring billings.\n"
+        "- **Actionable Conclusions**\n"
+        "  - Leverage the 114% retention momentum to upsell advanced enterprise services.\n"
+        "  - Allocate resources to accelerate failover automation across regions.\n"
+        "  - Use quarterly reliability scorecards to reinforce enterprise customer trust.\n"
+    )
+    res = check_faithfulness(source_text=source, summary_text=exec_bullets, use_llm=False)
+    assert res["claims_checked"] == 3
+    assert res["supported_claims"] == 3
+    assert res["unsupported_claims"] == 0
+    assert res["status"] == "HIGH"
+
+    # Declarative sentences whose first word is also an action verb MUST remain factual claims
+    declarative_action_starters = [
+        "Focus on reliability drove revenue growth of 15%.",
+        "Increase in latency hurt uptime by 12%.",
+        "Continue programs raised churn by 10%.",
+        "Leverage strategies drove revenue down by 15%.",
+    ]
+    for decl in declarative_action_starters:
+        extracted_decl = extract_claims(decl)
+        assert len(extracted_decl) == 1, f"Declarative claim unexpectedly skipped: {decl}"
+        res_decl = check_faithfulness(source_text=source, summary_text=decl, use_llm=False)
+        assert res_decl["claims_checked"] == 1
+        assert res_decl["unsupported_claims"] == 1
+        assert res_decl["status"] == "LOW"
+
+    # Prescriptive imperatives containing fabricated entities or numbers MUST still be flagged (never silently ignored)
+    for fab_imp in (
+        "Use OrionSystems across all regional clusters.",
+        "Allocate $500 million to OrionSystems immediately.",
+    ):
+        res_fab_imp = check_faithfulness(source_text=source, summary_text=fab_imp, use_llm=False)
+        assert res_fab_imp["claims_checked"] == 1
+        assert res_fab_imp["unsupported_claims"] == 1
+        assert res_fab_imp["status"] == "LOW"
+        assert "OrionSystems" in res_fab_imp["claims"][0]["reason"] or "$500 million" in res_fab_imp["claims"][0]["reason"]
+
+    # Grounded/harmless imperative recommendations remain excluded from factual claim scoring
+    for safe_imp in (
+        "Continue disciplined hiring.",
+        "Leverage the existing platform.",
+        "Use CloudCorp across all regional clusters.",
+    ):
+        assert extract_claims(safe_imp) == []
+        res_safe_imp = check_faithfulness(source_text=source, summary_text=safe_imp, use_llm=False)
+        assert res_safe_imp["claims_checked"] == 0
+
+
+    # Retain negative/safety control for factual bullets with 'Use of...' / 'Focus on...'
+    bad_bullets = (
+        "- **Revenue & Growth**\n"
+        "  - Use of OrionSystems increased outage rates by 40%.\n"
+        "  - Focus on OrionSystems reduced platform uptime to 80%.\n"
+        "  - **OrionSystems acquired CloudCorp in Europe.**\n"
+        "  - Operating revenue reached $9.9 million.\n"
+    )
+    res_bad = check_faithfulness(source_text=source, summary_text=bad_bullets, use_llm=False)
+    assert res_bad["claims_checked"] == 4
+    assert res_bad["unsupported_claims"] == 4
+    assert res_bad["status"] == "LOW"
+
+
+# 28. Regression: Unambiguous unit & acronym equivalence normalization (with strict negative controls)
+def test_unit_and_acronym_equivalence_normalization_positive_and_negative():
+    from app.services.contradiction_service import check_contradictions
+
+    source = (
+        "Average API latency fell from 140 milliseconds to 85 milliseconds across 10 gigabytes of telemetry logs. "
+        "Customer support teams resolved 92% of priority tickets within four hours under the updated service level agreement. "
+        "Operating revenue grew by 25% year-over-year as key performance indicator tracking expanded."
+    )
+
+    # Positive unit equivalents: ms <-> milliseconds, GB <-> gigabytes, 4 hours <-> four hours
+    summ_units = (
+        "Average API latency fell from 140 ms to 85 ms across 10 GB of telemetry logs. "
+        "Customer support teams resolved 92% of priority tickets within 4 hours under the updated service level agreement."
+    )
+    res_units = check_faithfulness(source_text=source, summary_text=summ_units, use_llm=False)
+    assert res_units["claims_checked"] == 2
+    assert res_units["supported_claims"] == 2
+    assert res_units["unsupported_claims"] == 0
+    assert res_units["status"] == "HIGH"
+
+    # Contradiction service also treats '140 ms' and '140 milliseconds' cleanly
+    contra_ok = check_contradictions(source_text=source, summary_text=summ_units, use_llm=False)
+    assert not contra_ok["has_contradiction"]
+    assert contra_ok["status"] == "CLEAN"
+
+    # Positive bidirectional acronym equivalents: SLA <-> service level agreement, KPI, YoY
+    summ_acronyms = (
+        "Customer support teams resolved 92% of priority tickets within 4 hours under the updated SLA. "
+        "Operating revenue grew by 25% YoY as KPI tracking expanded."
+    )
+    res_acr = check_faithfulness(source_text=source, summary_text=summ_acronyms, use_llm=False)
+    assert res_acr["claims_checked"] == 2
+    assert res_acr["supported_claims"] == 2
+    assert res_acr["unsupported_claims"] == 0
+    assert res_acr["status"] == "HIGH"
+
+    # Reverse direction: source has 'SLA', summary expands 'service level agreement'
+    res_rev = check_faithfulness(
+        source_text="Support teams resolved 92% of priority tickets under the SLA.",
+        summary_text="Support teams resolved 92% of priority tickets under the service level agreement.",
+        use_llm=False,
+    )
+    assert res_rev["supported_claims"] == 1
+    assert res_rev["status"] == "HIGH"
+
+    # Negative control 1: different value with same normalized unit must fail
+    res_bad_val = check_faithfulness(
+        source_text=source,
+        summary_text="Average API latency fell from 190 ms to 85 ms.",
+        use_llm=False,
+    )
+    assert res_bad_val["unsupported_claims"] == 1
+    assert res_bad_val["status"] == "LOW"
+
+    # Negative control 2: genuinely different unit (seconds/km/m vs milliseconds) must fail
+    for wrong_unit in ("140 seconds", "140 km", "140 m"):
+        res_bad_unit = check_faithfulness(
+            source_text=source,
+            summary_text=f"Average API latency fell from {wrong_unit} to 85 ms.",
+            use_llm=False,
+        )
+        assert res_bad_unit["unsupported_claims"] == 1
+        assert res_bad_unit["status"] == "LOW"
+
+    # Negative control 3: unrelated or mismatched acronym ('KPI' or 'SOC2' vs 'service level agreement') must fail
+    for bad_acr in ("KPI", "SOC2"):
+        res_bad_acr = check_faithfulness(
+            source_text="Support teams resolved 92% of priority tickets under the updated service level agreement.",
+            summary_text=f"Support teams resolved 92% of priority tickets under the updated {bad_acr}.",
+            use_llm=False,
+        )
+        assert res_bad_acr["unsupported_claims"] == 1
+        assert res_bad_acr["status"] == "LOW"
+        assert bad_acr in res_bad_acr["claims"][0]["reason"]
+
+    # Currency '$4.2 M' equivalence vs '$4.2 million' without colliding with '4.2 meters'
+    res_curr = check_faithfulness(
+        source_text="Operating revenue reached $4.2 million in Q1 2026.",
+        summary_text="Operating revenue reached $4.2 M in Q1 2026.",
+        use_llm=False,
+    )
+    assert res_curr["supported_claims"] == 1
+    assert res_curr["status"] == "HIGH"
+
+    res_meter_mismatch = check_faithfulness(
+        source_text="Pipeline length reached 4.2 meters.",
+        summary_text="Operating revenue reached $4.2 M.",
+        use_llm=False,
+    )
+    assert res_meter_mismatch["unsupported_claims"] == 1
+    assert res_meter_mismatch["status"] == "LOW"
+
+
+# 29. Regression: Hierarchical executive-bullet summary handles subheadings, imperatives, and equivalents cleanly
+def test_hierarchical_executive_bullets_with_equivalents_regression():
+    source = (
+        "# Section 1: Financial Performance\n"
+        + ("CloudCorp operating revenue reached $4.2 million in Q1 2026, up 25% year-over-year, while operating margin improved to 18% and net dollar retention held at 114%. " * 10)
+        + "\n\n# Section 2: Platform Reliability\n"
+        + ("Average API latency fell from 140 milliseconds to 85 milliseconds and customer support resolved 92% of priority tickets within four hours under the updated service level agreement. " * 10)
+    )
+    faithful_exec_bullets = (
+        "**CloudCorp Q1 2026 Snapshot**\n\n"
+        "- **Revenue & Growth**\n"
+        "  - Operating revenue reached $4.2 million in Q1 2026, up 25% YoY, while operating margin improved to 18%.\n"
+        "- **Platform Reliability & Support**\n"
+        "  - Average API latency fell from 140 ms to 85 ms.\n"
+        "  - Customer support resolved 92% of priority tickets within 4 hours under the updated SLA.\n"
+        "- **Actionable Conclusions**\n"
+        "  - Continue disciplined hiring and maintain predictable recurring billings.\n"
+        "  - Leverage the 114% retention momentum to upsell enterprise customers.\n"
+        "  - Allocate resources to accelerate failover automation.\n"
+        "  - Use quarterly reliability scorecards to reinforce customer trust."
+    )
+    with patch("app.services.groq_service._call_groq_chat", return_value=faithful_exec_bullets):
+        res = hierarchical_summarize(text=source, chunk_size=1200, length="medium", format="bullets", executive=True)
+        faith = res["faithfulness"]
+        assert faith["claims_checked"] == 3
+        assert faith["supported_claims"] == 3
+        assert faith["unsupported_claims"] == 0
+        assert faith["status"] == "HIGH"
+
+    bad_exec_bullets = (
+        "**CloudCorp Q1 2026 Snapshot**\n\n"
+        "- **Acquisitions**\n"
+        "  - **OrionSystems acquired CloudCorp in Europe.**"
+    )
+    with patch("app.services.groq_service._call_groq_chat", return_value=bad_exec_bullets):
+        res_bad = hierarchical_summarize(text=source, chunk_size=1200, length="medium", format="bullets", executive=True)
+        faith_bad = res_bad["faithfulness"]
+        assert faith_bad["unsupported_claims"] == 1
+        assert faith_bad["status"] == "LOW"
+
+
 if __name__ == "__main__":
     print("Running Faithfulness Service Unit Tests (17 scenarios)...")
     test_empty_source()

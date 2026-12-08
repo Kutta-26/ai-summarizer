@@ -13,6 +13,8 @@ from app.services.faithfulness_service import (
     extract_numbers_from_text,
     extract_dates_from_text,
     extract_entities_from_text,
+    _entity_matches_text,
+    parse_measurement_unit,
     normalize_number,
     normalize_date,
     PERCENTAGE_PATTERN,
@@ -205,22 +207,47 @@ def extract_structured_numbers(text: str) -> List[Dict[str, Any]]:
     Excludes standalone 4-digit years (handled by temporal analysis).
     """
     items = []
+    covered_spans: List[Tuple[int, int]] = []
+
+    def _overlaps(start: int, end: int) -> bool:
+        return any(not (end <= s or start >= e) for s, e in covered_spans)
+
     # 1. Currency
-    for c in CURRENCY_PATTERN.findall(text):
-        norm = normalize_number(c)
+    for m in CURRENCY_PATTERN.finditer(text):
+        raw_c = m.group(0).strip()
+        covered_spans.append((m.start(), m.end()))
         items.append({
-            "raw": c.strip(),
-            "norm": norm,
+            "raw": raw_c,
+            "norm": normalize_number(raw_c),
             "type": "currency"
         })
 
-    # 2. Measurements with units (e.g. 120 employees, 45ms, 10 GB)
-    # Custom pattern to also catch numbers followed by count nouns like employees, users, workers
+    # 2. Measurements (runs before generic counted nouns so equivalent units like '140 ms' and '140 milliseconds' normalize identically)
+    for m in MEASUREMENT_PATTERN.finditer(text):
+        if _overlaps(m.start(), m.end()):
+            continue
+        raw_m = m.group(0).strip()
+        covered_spans.append((m.start(), m.end()))
+        norm = normalize_number(raw_m)
+        unit = parse_measurement_unit(raw_m)
+        if not any(it["raw"] == raw_m for it in items):
+            items.append({
+                "raw": raw_m,
+                "norm": norm,
+                "unit": unit,
+                "type": "measurement"
+            })
+
+    # 3. Counted nouns (e.g. 120 employees when not already captured as canonical measurements)
     count_noun_pattern = re.compile(
         r"\b(\d+(?:,\d{3})*(?:\.\d+)?)\s+([a-zA-Z]{3,15})\b",
         re.IGNORECASE
     )
     for m in count_noun_pattern.finditer(text):
+        if _overlaps(m.start(), m.end()):
+            continue
+        raw_cn = m.group(0).strip()
+        covered_spans.append((m.start(), m.end()))
         num_str = m.group(1)
         noun = m.group(2).lower()
         if noun in {"in", "on", "at", "to", "by", "for", "with", "percent", "percentage"}:
@@ -228,21 +255,11 @@ def extract_structured_numbers(text: str) -> List[Dict[str, Any]]:
         if len(num_str) == 4 and (num_str.startswith("19") or num_str.startswith("20")):
             continue
         items.append({
-            "raw": m.group(0).strip(),
+            "raw": raw_cn,
             "norm": normalize_number(num_str),
             "unit": noun,
             "type": "counted_noun"
         })
-
-    # 3. Measurements
-    for m in MEASUREMENT_PATTERN.findall(text):
-        norm = normalize_number(m)
-        if not any(it["raw"] == m.strip() for it in items):
-            items.append({
-                "raw": m.strip(),
-                "norm": norm,
-                "type": "measurement"
-            })
 
     # 4. Standalone numbers (exclude numbers that belong to percentages or existing items)
     pct_raws = [raw for raw, _ in extract_all_percentages(text)]
@@ -406,10 +423,15 @@ def detect_numerical_conflict(
                             )
                         }
 
-        # 2. Counted noun conflict (e.g. '150 employees' vs '120 employees')
+        # 2. Counted noun and measurement unit conflict (e.g. '150 employees' vs '120 employees', '150 users' vs '120 users', '190 ms' vs '140 milliseconds')
         if c_unit:
             for e_item in evidence_items:
                 if e_item.get("unit") == c_unit and e_item["norm"] != c_norm:
+                    if c_type == "measurement":
+                        c_clean = MEASUREMENT_PATTERN.sub(" ", claim_text)
+                        e_clean = MEASUREMENT_PATTERN.sub(" ", evidence_text)
+                        if compute_token_overlap(c_clean, e_clean)[0] < 0.25:
+                            continue
                     return {
                         "conflict_type": "numerical_conflict",
                         "confidence": 0.96,
@@ -536,8 +558,8 @@ def detect_entity_conflict(
         if c_ent_clean.lower() in LOCATION_TERMS:
             continue
 
-        # If summary entity exists in source text, it's not a hallucinated substitution
-        if re.search(r"(?<!\w)" + re.escape(c_ent_clean) + r"(?!\w)", source_text, re.IGNORECASE):
+        # If summary entity or unambiguous equivalent exists in source text, it's not a hallucinated substitution
+        if _entity_matches_text(c_ent_clean, source_text):
             continue
 
         # Look for the corresponding source entity in evidence
