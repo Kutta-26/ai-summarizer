@@ -376,6 +376,82 @@ def test_check_faithfulness_api_preserves_behavior_with_sentence_initial_words()
     assert data["unsupported_claims"] == 0
 
 
+# 23. Regression: LLM-generated section headings (e.g. Snapshot) excluded without hiding factual bold claims
+def test_generated_section_headings_excluded_but_bold_claims_verified():
+    source = "CloudCorp reported that operating revenue grew by 25% to $4.2 million in Q1 2026."
+    summary = (
+        "**CloudCorp Q1 2026 Snapshot**\n\n"
+        "## Financial Performance Highlights\n\n"
+        "CloudCorp reported that operating revenue grew by 25% to $4.2 million in Q1 2026."
+    )
+    res = check_faithfulness(source_text=source, summary_text=summary)
+    assert res["claims_checked"] == 1
+    assert res["supported_claims"] == 1
+    assert res["unsupported_claims"] == 0
+    assert res["status"] == "HIGH"
+
+    # Bold factual statements with metrics or fabricated entities must still be verified
+    bold_fabricated = "**OrionSystems acquired CloudCorp for $50 million.**"
+    res_fab = check_faithfulness(source_text=source, summary_text=bold_fabricated)
+    assert res_fab["unsupported_claims"] == 1
+    assert res_fab["claims"][0]["status"] == "UNSUPPORTED"
+
+
+# 24. Regression: Sentence-initial 'Together' not flagged as unsupported entity; fabricated entities caught
+def test_sentence_initial_together_not_flagged_as_entity():
+    source = (
+        "Operating revenue grew by 25% to $4.2 million in Q1 2026. "
+        "Kubernetes deployment cut p95 latency to 42ms across 3 availability zones."
+    )
+    summary = (
+        "Together, operating revenue grew by 25% to $4.2 million in Q1 2026 and "
+        "Kubernetes deployment cut p95 latency to 42ms across 3 availability zones."
+    )
+    res = check_faithfulness(source_text=source, summary_text=summary)
+    assert res["unsupported_claims"] == 0
+    assert res["supported_claims"] == 1
+    assert res["status"] == "HIGH"
+    assert "Together" not in (res["claims"][0].get("reason") or "")
+
+    # Multi-word entity starting with 'Together' or standalone fabricated entities are still caught
+    fab_summary = "Together Health partnered with OrionSystems to deploy the platform."
+    res_fab = check_faithfulness(source_text=source, summary_text=fab_summary)
+    assert res_fab["unsupported_claims"] == 1
+    assert res_fab["claims"][0]["status"] == "UNSUPPORTED"
+    assert "entity" in res_fab["claims"][0]["reason"].lower()
+
+
+# 25. Regression: Hierarchical summarization handles heading + 'Together' without false positives
+def test_hierarchical_heading_and_together_regression():
+    source = (
+        "# Section 1: Revenue\n"
+        + ("CloudCorp operating revenue grew by 25% to $4.2 million in Q1 2026. " * 12)
+        + "\n\n# Section 2: Infrastructure\n"
+        + ("The team deployed Kubernetes across 3 availability zones, reducing p95 latency to 42ms. " * 12)
+    )
+    faithful_llm_output = (
+        "**CloudCorp Q1 2026 Snapshot**\n\n"
+        "CloudCorp operating revenue grew by 25% to $4.2 million in Q1 2026. "
+        "Together, the team deployed Kubernetes across 3 availability zones, reducing p95 latency to 42ms."
+    )
+    with patch("app.services.groq_service._call_groq_chat", return_value=faithful_llm_output):
+        result = hierarchical_summarize(text=source, chunk_size=1200, length="short", format="paragraph")
+        faith = result["faithfulness"]
+        assert faith["unsupported_claims"] == 0
+        assert faith["supported_claims"] == 2
+        assert faith["status"] == "HIGH"
+
+    unfaithful_llm_output = (
+        "**CloudCorp Q1 2026 Snapshot**\n\n"
+        "OrionSystems acquired CloudCorp for $50 million in Q1 2026."
+    )
+    with patch("app.services.groq_service._call_groq_chat", return_value=unfaithful_llm_output):
+        result_bad = hierarchical_summarize(text=source, chunk_size=1200, length="short", format="paragraph")
+        faith_bad = result_bad["faithfulness"]
+        assert faith_bad["unsupported_claims"] == 1
+        assert faith_bad["status"] == "LOW"
+
+
 if __name__ == "__main__":
     print("Running Faithfulness Service Unit Tests (17 scenarios)...")
     test_empty_source()

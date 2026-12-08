@@ -106,6 +106,23 @@ _SENTENCE_INITIAL_NON_ENTITY_SUFFIXES = (
     "ance", "ence", "ous", "ive", "able", "ible", "ful", "less"
 )
 
+# Ordinary discourse/function words that should not be treated as proper-noun entities
+# when they appear as a single plain Title-Case word at the start of a sentence.
+_SENTENCE_INITIAL_DISCOURSE_WORDS = {
+    "together", "altogether", "collectively", "broadly", "conversely",
+    "simultaneously", "historically", "traditionally", "reportedly",
+    "accordingly", "additionally", "furthermore", "moreover", "meanwhile",
+    "otherwise", "instead", "besides", "indeed", "nonetheless", "nevertheless",
+    "around", "behind", "beneath", "beside", "except", "inside", "outside",
+    "under", "upon", "despite", "unlike", "whereas", "while", "until",
+    "unless", "whether", "since", "because", "although", "though",
+    "next", "later", "earlier", "first", "second", "third", "finally",
+    "overall", "recently", "currently", "today", "now", "then", "here", "there",
+    "perhaps", "maybe", "both", "each", "every", "either", "neither",
+    "many", "several", "most", "some", "few", "all", "none", "any", "such",
+    "other", "another", "certain", "various", "multiple", "numerous",
+}
+
 
 # ============================================================
 # NORMALIZATION HELPERS
@@ -346,7 +363,10 @@ def extract_entities_from_text(text: str) -> List[str]:
                 at_sentence_start
                 and _is_plain_title_case(candidate)
                 and word_lower not in mid_sentence_capitalized
-                and word_lower.endswith(_SENTENCE_INITIAL_NON_ENTITY_SUFFIXES)
+                and (
+                    word_lower in _SENTENCE_INITIAL_DISCOURSE_WORDS
+                    or word_lower.endswith(_SENTENCE_INITIAL_NON_ENTITY_SUFFIXES)
+                )
             ):
                 continue
         else:
@@ -360,10 +380,46 @@ def extract_entities_from_text(text: str) -> List[str]:
     return entities
 
 
+def _is_section_heading(raw_line: str) -> bool:
+    """
+    Returns True if raw_line is a pure Markdown/structural section heading rather than a factual claim.
+    Preserves bold-wrapped factual sentences that contain sentence-ending punctuation or quantitative metrics.
+    """
+    stripped = raw_line.strip()
+    if not stripped:
+        return False
+    # Never skip list items or markdown table rows
+    if re.match(r"^(?:[-*•]|\d+[.)])\s+", stripped):
+        return False
+    if stripped.startswith("|") and stripped.endswith("|"):
+        return False
+    # Never skip lines ending with sentence punctuation or containing quantitative metrics
+    if stripped[-1] in ".!?":
+        return False
+    if (
+        PERCENTAGE_PATTERN.search(stripped)
+        or CURRENCY_PATTERN.search(stripped)
+        or MEASUREMENT_PATTERN.search(stripped)
+    ):
+        return False
+
+    # 1. Markdown ATX heading (e.g. "## CloudCorp Q1 2026 Snapshot")
+    if re.match(r"^#{1,6}\s+\S+", stripped):
+        return True
+    # 2. Standalone bold heading line (e.g. "**CloudCorp Q1 2026 Snapshot**", "**Key Takeaways:**")
+    if re.match(r"^\*\*[^*\n]+\*\*:?$", stripped) and len(stripped.split()) <= 10:
+        return True
+    # 3. Short plain colon-terminated subheading (e.g. "Key Takeaways:")
+    if stripped.endswith(":") and len(stripped.split()) <= 6:
+        return True
+    return False
+
+
 def extract_claims(summary_text: str) -> List[Dict[str, Any]]:
     """
     Extracts structured factual claims from summary text.
-    Decomposes paragraphs, lists, and table rows into discrete claims.
+    Decomposes paragraphs, lists, and table rows into discrete claims,
+    excluding pure section headings and boilerplate lines.
     """
     if not summary_text or not summary_text.strip():
         return []
@@ -375,6 +431,8 @@ def extract_claims(summary_text: str) -> List[Dict[str, Any]]:
     for line in raw_lines:
         line_clean = line.strip()
         if not line_clean:
+            continue
+        if _is_section_heading(line_clean):
             continue
         if line_clean.startswith("|") and line_clean.endswith("|"):
             cleaned_row = clean_sentence_for_claim(line_clean)
