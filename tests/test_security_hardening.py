@@ -186,3 +186,42 @@ def test_check_contradictions_masks_unexpected_exception_details():
     assert detail == "Contradiction detection failed due to an internal server error."
     assert "/var/private" not in detail
     assert "db_key_123" not in detail
+
+
+def test_media_processing_disabled_returns_503():
+    """Verify /summarize-media returns controlled HTTP 503 when MEDIA_PROCESSING_ENABLED is false."""
+    import app.api.summarize as summarize_api
+    with patch.object(summarize_api, "MEDIA_PROCESSING_ENABLED", False):
+        resp = client.post(
+            "/summarize-media",
+            files={"file": ("sample.mp3", b"ID3dummy", "audio/mpeg")},
+            data={"length": "short", "format": "paragraph"},
+        )
+    assert resp.status_code == 503
+    assert "disabled" in resp.json()["detail"].lower()
+
+
+def test_media_resource_unavailable_returns_503():
+    """Verify MediaResourceUnavailableError maps to HTTP 503 without leaking internals."""
+    from app.services.media_service import MediaResourceUnavailableError
+    with patch(
+        "app.api.summarize.transcribe_media",
+        side_effect=MediaResourceUnavailableError("Speech transcription model (tiny) is currently unavailable on this server."),
+    ):
+        resp = client.post(
+            "/summarize-media",
+            files={"file": ("sample.wav", b"RIFFdummy", "audio/wav")},
+            data={"length": "short", "format": "paragraph"},
+        )
+    assert resp.status_code == 503
+    assert "unavailable" in resp.json()["detail"].lower()
+
+
+def test_cors_origins_trailing_slash_normalized():
+    """Verify CORS_ORIGINS parsing strips trailing slashes so browser Origins match cleanly."""
+    import importlib
+    import app.core.config as cfg
+    with patch.dict(os.environ, {"CORS_ORIGINS": "https://example.onrender.com/ , http://localhost:3000/"}):
+        importlib.reload(cfg)
+        assert cfg.CORS_ORIGINS == ["https://example.onrender.com", "http://localhost:3000"]
+    importlib.reload(cfg)

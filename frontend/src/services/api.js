@@ -40,18 +40,28 @@ async function handleResponseError(response) {
 }
 
 /**
- * Check backend health
+ * Format network/CORS errors consistently across browsers
+ */
+function formatRequestError(err) {
+  if (err instanceof TypeError) {
+    return new Error(`Could not reach backend at ${API_BASE_URL}. Please ensure the backend server is running.`);
+  }
+  return err;
+}
+
+/**
+ * Check backend health (extended timeout for cloud cold starts)
  */
 export async function checkBackendHealth() {
+  let timeoutId;
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3000);
+    timeoutId = setTimeout(() => controller.abort(), 45000);
 
     const response = await fetch(`${API_BASE_URL}/health`, {
       method: 'GET',
       signal: controller.signal,
     });
-    clearTimeout(timeoutId);
 
     if (response.ok) {
       const data = await response.json();
@@ -60,6 +70,8 @@ export async function checkBackendHealth() {
     return { online: false, status: 'Error' };
   } catch {
     return { online: false, status: 'Offline' };
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
@@ -87,10 +99,7 @@ export async function summarizeDocument({ file, length, format, executive }) {
     const data = await response.json();
     return data; // { summary: "..." }
   } catch (err) {
-    if (err.name === 'TypeError' && err.message.includes('fetch')) {
-      throw new Error(`Could not reach backend at ${API_BASE_URL}. Please ensure the backend server is running.`);
-    }
-    throw err;
+    throw formatRequestError(err);
   }
 }
 
@@ -116,10 +125,7 @@ export async function extractKeyPoints({ file, numberOfPoints }) {
     const data = await response.json();
     return data; // { key_points: [...] }
   } catch (err) {
-    if (err.name === 'TypeError' && err.message.includes('fetch')) {
-      throw new Error(`Could not reach backend at ${API_BASE_URL}. Please ensure the backend server is running.`);
-    }
-    throw err;
+    throw formatRequestError(err);
   }
 }
 
@@ -149,10 +155,7 @@ export async function summarizeMultipleDocuments({ files, length, format, execut
     const data = await response.json();
     return data; // { summary: "..." }
   } catch (err) {
-    if (err.name === 'TypeError' && err.message.includes('fetch')) {
-      throw new Error(`Could not reach backend at ${API_BASE_URL}. Please ensure the backend server is running.`);
-    }
-    throw err;
+    throw formatRequestError(err);
   }
 }
 
@@ -178,10 +181,7 @@ export async function compareDocuments({ fileA, fileB }) {
     const data = await response.json();
     return data; // { summary: "..." }
   } catch (err) {
-    if (err.name === 'TypeError' && err.message.includes('fetch')) {
-      throw new Error(`Could not reach backend at ${API_BASE_URL}. Please ensure the backend server is running.`);
-    }
-    throw err;
+    throw formatRequestError(err);
   }
 }
 
@@ -211,16 +211,7 @@ export async function summarizeMedia({ file, length, format, executive }) {
 
     return data; // { summary: "..." }
   } catch (err) {
-    if (
-      err.name === 'TypeError' &&
-      err.message.includes('fetch')
-    ) {
-      throw new Error(
-        `Could not reach backend at ${API_BASE_URL}. Please ensure the backend server is running.`
-      );
-    }
-
-    throw err;
+    throw formatRequestError(err);
   }
 }
 
@@ -246,12 +237,7 @@ export async function updateSummary({ previousSummary, currentText }) {
     const data = await response.json();
     return data; // { summary: "..." }
   } catch (err) {
-    if (err.name === 'TypeError' && err.message.includes('fetch')) {
-      throw new Error(
-        `Could not reach backend at ${API_BASE_URL}. Please ensure the backend server is running.`
-      );
-    }
-    throw err;
+    throw formatRequestError(err);
   }
 }
 
@@ -282,12 +268,7 @@ export async function summarizeHierarchical({ file, length, format, executive, c
     const data = await response.json();
     return data; // { final_summary: "...", section_summaries: [...], total_sections: N }
   } catch (err) {
-    if (err.name === 'TypeError' && err.message.includes('fetch')) {
-      throw new Error(
-        `Could not reach backend at ${API_BASE_URL}. Please ensure the backend server is running.`
-      );
-    }
-    throw err;
+    throw formatRequestError(err);
   }
 }
 
@@ -315,12 +296,7 @@ export async function summarizeYouTube({ url, length, format, executive }) {
     const data = await response.json();
     return data; // { summary: "..." }
   } catch (err) {
-    if (err.name === 'TypeError' && err.message.includes('fetch')) {
-      throw new Error(
-        `Could not reach backend at ${API_BASE_URL}. Please ensure the backend server is running.`
-      );
-    }
-    throw err;
+    throw formatRequestError(err);
   }
 }
 
@@ -352,12 +328,7 @@ export async function checkFaithfulness({ file, sourceText, summaryText, useLlm 
     const data = await response.json();
     return data;
   } catch (err) {
-    if (err.name === 'TypeError' && err.message.includes('fetch')) {
-      throw new Error(
-        `Could not reach backend at ${API_BASE_URL}. Please ensure the backend server is running.`
-      );
-    }
-    throw err;
+    throw formatRequestError(err);
   }
 }
 
@@ -389,11 +360,6 @@ export async function checkContradictions({ file, sourceText, summaryText, useLl
     const data = await response.json();
     return data;
   } catch (err) {
-    if (err.name === 'TypeError' && err.message.includes('fetch')) {
-      throw new Error(
-        `Could not reach backend at ${API_BASE_URL}. Please ensure the backend server is running.`
-      );
-    }
-    throw err;
+    throw formatRequestError(err);
   }
 }

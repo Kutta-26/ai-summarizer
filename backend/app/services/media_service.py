@@ -11,6 +11,11 @@ from app.core.logging_config import get_logger
 logger = get_logger("media")
 
 
+class MediaResourceUnavailableError(RuntimeError):
+    """Raised when media processing dependencies (FFmpeg/Whisper/RAM) are unavailable."""
+    pass
+
+
 # ============================================================
 # CONFIGURATION
 # ============================================================
@@ -101,9 +106,15 @@ def get_whisper_model():
                 compute_type="int8",
                 download_root=WHISPER_CACHE_DIR
             )
+        except MemoryError as e:
+            logger.error(f"Insufficient memory initializing Whisper speech model ({WHISPER_MODEL_SIZE}): {e}")
+            raise MediaResourceUnavailableError(
+                "Insufficient server memory to load the speech transcription model on this hosting tier."
+            ) from e
         except Exception as e:
-            raise RuntimeError(
-                f"Failed to initialize local Whisper speech model ({WHISPER_MODEL_SIZE}): {str(e)}"
+            logger.error(f"Failed to initialize local Whisper speech model ({WHISPER_MODEL_SIZE}): {e}")
+            raise MediaResourceUnavailableError(
+                f"Speech transcription model ({WHISPER_MODEL_SIZE}) is currently unavailable on this server."
             ) from e
 
     return _whisper_model
@@ -242,9 +253,9 @@ def extract_audio(media_path: str) -> str:
         if os.path.exists(audio_path):
             os.remove(audio_path)
 
-        raise RuntimeError(
-            "FFmpeg was not found. "
-            "Make sure FFmpeg is installed and available in PATH."
+        raise MediaResourceUnavailableError(
+            "FFmpeg was not found on the server. "
+            "Audio/video processing requires FFmpeg to be installed and available in PATH."
         ) from e
 
 
@@ -305,10 +316,17 @@ def transcribe_audio(audio_path: str) -> str:
 
     except ValueError:
         raise
+    except MediaResourceUnavailableError:
+        raise
+    except MemoryError as e:
+        logger.error(f"Insufficient memory during Whisper audio transcription: {e}")
+        raise MediaResourceUnavailableError(
+            "Insufficient server memory to transcribe this media file on the current hosting tier."
+        ) from e
     except Exception as e:
-
+        logger.error(f"Whisper audio transcription failed: {e}")
         raise RuntimeError(
-            f"Audio transcription failed: {str(e)}"
+            "Audio transcription failed while processing the media stream."
         ) from e
 
 

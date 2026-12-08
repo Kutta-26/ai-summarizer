@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 
 import Navbar from './components/Navbar';
 import SingleSummarizer from './components/SingleSummarizer';
@@ -31,7 +31,11 @@ export default function App() {
 
   const [isBackendOnline, setIsBackendOnline] = useState(false);
 
-  const [isCheckingHealth, setIsCheckingHealth] = useState(false);
+  const [isCheckingHealth, setIsCheckingHealth] = useState(true);
+
+  const [hasCheckedHealth, setHasCheckedHealth] = useState(false);
+
+  const isCheckingRef = useRef(false);
 
 
   // ============================================================
@@ -39,14 +43,18 @@ export default function App() {
   // ============================================================
 
   const verifyHealth = async () => {
-
+    if (isCheckingRef.current) return;
+    isCheckingRef.current = true;
     setIsCheckingHealth(true);
 
-    const health = await checkBackendHealth();
-
-    setIsBackendOnline(health.online);
-
-    setIsCheckingHealth(false);
+    try {
+      const health = await checkBackendHealth();
+      setIsBackendOnline(health.online);
+    } finally {
+      setHasCheckedHealth(true);
+      setIsCheckingHealth(false);
+      isCheckingRef.current = false;
+    }
   };
 
 
@@ -157,10 +165,20 @@ export default function App() {
 
 
         {/* ====================================================
-            BACKEND OFFLINE WARNING
+            BACKEND COLD-START / OFFLINE BANNER
         ==================================================== */}
 
-        {!isBackendOnline && (
+        {!isBackendOnline && !hasCheckedHealth && isCheckingHealth && (
+          <div className="backend-offline-banner" style={{ borderColor: 'rgba(59, 130, 246, 0.35)', backgroundColor: 'rgba(59, 130, 246, 0.1)', color: '#93c5fd' }}>
+            <RefreshCw size={18} className="spin" />
+            <span>
+              Connecting to backend at <code>{API_BASE_URL}</code>
+              {' '}(cloud free-tier instances may take up to 50 seconds to wake up)...
+            </span>
+          </div>
+        )}
+
+        {!isBackendOnline && hasCheckedHealth && (
           <div className="backend-offline-banner">
             <AlertTriangle size={18} />
             <span>

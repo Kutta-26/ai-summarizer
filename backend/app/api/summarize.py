@@ -1,7 +1,7 @@
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException
 from typing import Literal, Annotated, Optional
 
-from app.core.config import MAX_FILE_SIZE, UPLOAD_DIR
+from app.core.config import MAX_FILE_SIZE, UPLOAD_DIR, MEDIA_PROCESSING_ENABLED
 
 from app.schemas.summarize import (
     SummaryResponse,
@@ -27,7 +27,8 @@ from app.services.groq_service import (
 
 from app.services.media_service import (
     validate_media_file,
-    transcribe_media
+    transcribe_media,
+    MediaResourceUnavailableError
 )
 
 from app.services.youtube_service import fetch_youtube_transcript
@@ -999,12 +1000,21 @@ def summarize_media(
     try:
 
         # ----------------------------------------------------
-        # Validate media file
+        # Validate media file & hosting resource availability
         # ----------------------------------------------------
 
         validate_media_file(
             file.filename
         )
+
+        if not MEDIA_PROCESSING_ENABLED:
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "Audio and video transcription is disabled on this server instance "
+                    "due to hosting memory limits. Document and YouTube summarization remain available."
+                )
+            )
 
         # ----------------------------------------------------
         # Save uploaded media with streaming validation
@@ -1053,6 +1063,13 @@ def summarize_media(
 
         raise HTTPException(
             status_code=400,
+            detail=str(e)
+        ) from e
+
+    except MediaResourceUnavailableError as e:
+
+        raise HTTPException(
+            status_code=503,
             detail=str(e)
         ) from e
 

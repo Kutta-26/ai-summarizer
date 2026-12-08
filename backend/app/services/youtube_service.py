@@ -7,6 +7,9 @@ from youtube_transcript_api._errors import (
     VideoUnavailable,
     YouTubeRequestFailed
 )
+from app.core.logging_config import get_logger
+
+logger = get_logger("youtube")
 
 # Supported YouTube URL patterns
 YOUTUBE_REGEX_PATTERNS = [
@@ -119,14 +122,16 @@ def fetch_youtube_transcript(url: str, languages: list[str] = None) -> str:
         ) from e
 
     except YouTubeRequestFailed as e:
+        logger.warning(f"YouTube transcript request failed for video_id={video_id}: {e}")
         raise RuntimeError(
-            f"Failed to communicate with YouTube: {str(e)}"
+            "Failed to communicate with YouTube while retrieving the transcript. Please try again later."
         ) from e
 
     except (ValueError, RuntimeError):
         raise
 
     except Exception as e:
+        logger.error(f"Unexpected error retrieving YouTube transcript for video_id={video_id}: {e}")
         raise RuntimeError(
-            f"An error occurred while retrieving the YouTube transcript: {str(e)}"
+            "An unexpected error occurred while retrieving the YouTube transcript."
         ) from e
