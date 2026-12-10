@@ -11,7 +11,9 @@ from app.services.contradiction_service import (
     detect_numerical_conflict,
     detect_temporal_conflict,
     detect_entity_conflict,
-    detect_factual_conflict
+    detect_factual_conflict,
+    compare_unit_quantities,
+    extract_structured_numbers,
 )
 from app.schemas.summarize import (
     ContradictionResult,
@@ -509,7 +511,7 @@ def test_measurement_and_counted_noun_conflicts_with_unit_normalization():
     assert not res_ms_eq["has_contradiction"]
     assert res_ms_eq["status"] == "CLEAN"
 
-    # 5. Different units must NOT be compared as equivalent
+    # 5. Cross-unit comparison within the same dimension catches scale contradictions (ms vs seconds)
     ms_items = extract_structured_numbers("Average API latency was 140 milliseconds.")
     sec_items = extract_structured_numbers("Average API latency was 140 seconds.")
     assert ms_items[0]["unit"] == "ms" and sec_items[0]["unit"] == "sec"
@@ -518,7 +520,9 @@ def test_measurement_and_counted_noun_conflicts_with_unit_normalization():
         source_text="Average API latency was 140 milliseconds.",
         summary_text="Average API latency was 140 seconds.",
     )
-    assert not res_diff_unit["has_contradiction"]
+    assert res_diff_unit["has_contradiction"]
+    assert res_diff_unit["status"] == "CONFLICT_DETECTED"
+    assert res_diff_unit["conflicts"][0]["conflict_type"] == "numerical_conflict"
 
     # 6. Currency '$4.2 M' preserved cleanly and bare '4.2 M' not misinterpreted as meters
     res_curr_eq = check_contradictions(
@@ -538,6 +542,135 @@ def test_measurement_and_counted_noun_conflicts_with_unit_normalization():
     assert curr_items == [{"raw": "$4.2 M", "norm": "4.2m", "type": "currency"}]
     bare_m_items = extract_structured_numbers("Value was 4.2 M.")
     assert bare_m_items[0]["type"] != "measurement"
+
+
+def test_canonical_unit_conversions_and_dimension_isolation():
+    """
+    Verifies exact canonical unit conversion across compatible dimensions (time, mass, data_size SI vs IEC, length),
+    signed measurement handling, rejection of incompatible dimensions, currency isolation, and unrelated-metric safety.
+    """
+    # A. Compatible equivalent conversions -> CLEAN
+    equivalent_pairs = [
+        ("Average API latency was 140 milliseconds.", "Average API latency was 140 ms."),
+        ("The request completed in 1 second.", "The request completed in 1000 milliseconds."),
+        ("The request completed in 1,000 ms.", "The request completed in 1 sec."),
+        ("Pipeline timeout was 2.5 seconds.", "Pipeline timeout was 2500 milliseconds."),
+        ("Maintenance window lasted 0.5 hours.", "Maintenance window lasted 30 minutes."),
+        ("Sample dose was 500 milligrams.", "Sample dose was 0.5 grams."),
+        ("Sample dose was 500 mg.", "Sample dose was 0.5 g."),
+        ("Sample dose was 500 mg.", "Sample dose was 0.5 grams."),
+        ("Package mass was 1000 g.", "Package mass was 1 kg."),
+        ("Package mass was 1000 grams.", "Package mass was 1 kilogram."),
+        ("Cache size reached 1000 KB.", "Cache size reached 1 MB."),
+        ("Cache size reached 1024 KiB.", "Cache size reached 1 MiB."),
+        ("Memory allocation was 1 GiB.", "Memory allocation was 1024 MiB."),
+        ("Disk quota was 1 GB.", "Disk quota was 1000 MB."),
+        ("Storage capacity was 10 GB.", "Storage capacity was 10 gigabytes."),
+        ("Payload size was 1.5 GiB.", "Payload size was 1536 MiB."),
+        ("Average API latency fell from 140 milliseconds to 85 milliseconds.", "Average API latency fell from 0.14 seconds to 85 ms."),
+        ("Latency overhead was 0 ms.", "Latency overhead was 0 seconds."),
+    ]
+    for src, summ in equivalent_pairs:
+        res = check_contradictions(source_text=src, summary_text=summ)
+        assert not res["has_contradiction"], f"Expected CLEAN for equivalent pair: {src!r} vs {summ!r}, got {res}"
+        assert res["status"] == "CLEAN"
+
+    # B. Compatible conflicting conversions (including explicit SI vs IEC distinction) -> CONFLICT_DETECTED
+    conflicting_pairs = [
+        ("Average API latency was 140 milliseconds.", "Average API latency was 140 seconds."),
+        ("Average API latency was 140 seconds.", "Average API latency was 140 milliseconds."),
+        ("The request completed in 1 second.", "The request completed in 2 seconds."),
+        ("The request completed in 1 second.", "The request completed in 500 milliseconds."),
+        ("Timeout was 1000 milliseconds.", "Timeout was 1.01 seconds."),
+        ("Sample dose was 500 mg.", "Sample dose was 1 g."),
+        ("Sample dose was 500 milligrams.", "Sample dose was 5 grams."),
+        ("Sample dose was 500 mg.", "Sample dose was 1 gram."),
+        ("Storage capacity was 10 GB.", "Storage capacity was 20 GB."),
+        ("Disk quota was 1 GB.", "Disk quota was 1024 MB."),
+        ("Memory allocation was 1 GiB.", "Memory allocation was 1 GB."),
+        ("Memory allocation was 1 GiB.", "Memory allocation was 512 MB."),
+        ("Cache size was 1 MiB.", "Cache size was 1 MB."),
+        ("Buffer capacity was 500 KB.", "Buffer capacity was 500 MB."),
+        ("Transfer volume was 1000 MB.", "Transfer volume was 1024 MB."),
+        ("The platform served 120 users.", "The platform served 150 users."),
+        ("Latency overhead was 0 ms.", "Latency overhead was 10 ms."),
+    ]
+    for src, summ in conflicting_pairs:
+        res = check_contradictions(source_text=src, summary_text=summ)
+        assert res["has_contradiction"], f"Expected CONFLICT for pair: {src!r} vs {summ!r}, got {res}"
+        assert res["status"] == "CONFLICT_DETECTED"
+        assert res["conflicts"][0]["conflict_type"] == "numerical_conflict"
+
+    # C. Negative and signed measurement preservation + bullet / range guards
+    assert check_contradictions("Delta was -10 ms.", "Delta was 10 ms.")["status"] == "CONFLICT_DETECTED"
+    assert check_contradictions("Delta was -10 ms.", "Delta was -10 ms.")["status"] == "CLEAN"
+    assert check_contradictions("Delta was -10 ms.", "Delta was -10000 microseconds.")["status"] == "CLEAN"
+    assert check_contradictions("Delta was -10 ms.", "Delta was -20 ms.")["status"] == "CONFLICT_DETECTED"
+    assert check_contradictions("Delta was +10 ms.", "Delta was 10 ms.")["status"] == "CLEAN"
+
+    bullet_items = extract_structured_numbers("- 10 ms latency improvement")
+    assert bullet_items[0]["raw"] == "10 ms" and bullet_items[0]["norm"] == "10ms"
+
+    range_items = extract_structured_numbers("Latency was 10-20 ms across regions.")
+    assert not any(it["raw"].startswith("-") for it in range_items)
+    assert check_contradictions("Latency was 10-20 ms.", "Latency was -20 ms.")["status"] == "CONFLICT_DETECTED"
+
+    # D. 5G network generation token must NOT be parsed as mass measurement
+    items_5g = extract_structured_numbers("Modem supports 5G wireless bands.")
+    assert all(it.get("unit") != "gram" for it in items_5g)
+    items_05g = extract_structured_numbers("Dosage was 0.5 g.")
+    assert items_05g == [{"raw": "0.5 g", "norm": "0.5gram", "unit": "gram", "type": "measurement"}]
+
+    # E. Incompatible dimensions must NEVER be compared -> CLEAN
+    incompatible_pairs = [
+        ("Measurement reading was 140 milliseconds.", "Measurement reading was 140 meters."),
+        ("Test reading was 10 kilograms.", "Test reading was 10 seconds."),
+        ("Support handled 120 users.", "Support handled 120 tickets."),
+        ("Support handled 120 users.", "Support handled 150 tickets."),
+        ("Operating revenue was $140 million.", "Operating latency was 140 milliseconds."),
+        ("Reported value was $100.", "Reported weight was 100 kg."),
+    ]
+    for src, summ in incompatible_pairs:
+        res = check_contradictions(source_text=src, summary_text=summ)
+        assert not res["has_contradiction"], f"Incompatible dimensions must stay CLEAN: {src!r} vs {summ!r}, got {res}"
+
+    # F. Unrelated metrics in the same dimension remain CLEAN
+    res_unrel = check_contradictions(
+        source_text="Average API latency was 140 milliseconds.",
+        summary_text="Disk scrub pause averaged 190 seconds.",
+    )
+    assert not res_unrel["has_contradiction"]
+    assert res_unrel["status"] == "CLEAN"
+
+    # G. Currency matching an identical raw number must NOT shadow a differing counted noun
+    res_currency_isolation = check_contradictions(
+        source_text="The team resolved 120 tickets and spent $150.",
+        summary_text="The team resolved 150 tickets and spent $150.",
+    )
+    assert res_currency_isolation["has_contradiction"]
+    assert res_currency_isolation["conflicts"][0]["conflict_type"] == "numerical_conflict"
+
+    # H. Direct helper checks
+    assert compare_unit_quantities(
+        {"raw": "1000 milliseconds", "norm": "1000ms", "unit": "ms", "type": "measurement"},
+        {"raw": "1 second", "norm": "1sec", "unit": "sec", "type": "measurement"},
+    ) is True
+    assert compare_unit_quantities(
+        {"raw": "140 seconds", "norm": "140sec", "unit": "sec", "type": "measurement"},
+        {"raw": "140 milliseconds", "norm": "140ms", "unit": "ms", "type": "measurement"},
+    ) is False
+    assert compare_unit_quantities(
+        {"raw": "1 GiB", "norm": "1gib", "unit": "gib", "type": "measurement"},
+        {"raw": "1024 MiB", "norm": "1024mib", "unit": "mib", "type": "measurement"},
+    ) is True
+    assert compare_unit_quantities(
+        {"raw": "1 GiB", "norm": "1gib", "unit": "gib", "type": "measurement"},
+        {"raw": "1 GB", "norm": "1gb", "unit": "gb", "type": "measurement"},
+    ) is False
+    assert compare_unit_quantities(
+        {"raw": "140 milliseconds", "norm": "140ms", "unit": "ms", "type": "measurement"},
+        {"raw": "140 meters", "norm": "140meter", "unit": "meter", "type": "measurement"},
+    ) is None
 
 
 if __name__ == "__main__":
@@ -594,6 +727,10 @@ if __name__ == "__main__":
     print("[PASS] O3. test_llm_timeout_or_error_fallback")
     test_bounded_call_behavior()
     print("[PASS] O4. test_bounded_call_behavior")
+    test_measurement_and_counted_noun_conflicts_with_unit_normalization()
+    print("[PASS] P1. test_measurement_and_counted_noun_conflicts_with_unit_normalization")
+    test_canonical_unit_conversions_and_dimension_isolation()
+    print("[PASS] P2. test_canonical_unit_conversions_and_dimension_isolation")
     print("=" * 55)
     print("ALL CONTRADICTION UNIT TESTS PASSED!")
     print("=" * 55)

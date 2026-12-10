@@ -1,4 +1,5 @@
 import re
+from decimal import Decimal, InvalidOperation
 from typing import Optional, Dict, Any, List, Tuple, Set
 from app.core.logging_config import get_logger
 from app.services.redundancy_service import (
@@ -36,6 +37,92 @@ PERCENT_EXPR_PATTERN = re.compile(
     r"\b(\d+(?:\.\d+)?)\s*(?:%(?!\w)|\bpercent\b|\bpercentage\b)",
     re.IGNORECASE
 )
+
+_NUMBER_TOKEN_WORDS = {
+    "one": Decimal("1"), "two": Decimal("2"), "three": Decimal("3"), "four": Decimal("4"),
+    "five": Decimal("5"), "six": Decimal("6"), "seven": Decimal("7"), "eight": Decimal("8"),
+    "nine": Decimal("9"), "ten": Decimal("10"), "eleven": Decimal("11"), "twelve": Decimal("12"),
+}
+
+# Extends faithfulness_service.MEASUREMENT_PATTERN with:
+# - optional leading sign (+ or -) when not preceded by a word char or dot (preserves '-10 ms' while
+#   keeping bullet '- 10 ms' positive and never treating hyphenated ranges like '10-20 ms' as negative)
+# - comma-separated thousands ('1,000 ms', '1,024 KiB')
+# - unambiguous lowercase 'g' (grams, while rejecting '5G' and currency '$4.2 M'), mg/milligrams, bytes,
+#   and explicit IEC binary units (KiB/MiB/GiB/TiB/PiB) distinct from SI decimal units (KB/MB/GB/TB/PB).
+_MEASUREMENT_START_BOUNDARY = r"(?:(?<![\w.])[+-]?(?=\d)|\b(?=[A-Za-z]))"
+_MEASUREMENT_NUMBER_TOKEN = r"(?:\d+(?:,\d{3})*(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+CONTRADICTION_MEASUREMENT_PATTERN = re.compile(
+    rf"{_MEASUREMENT_START_BOUNDARY}(?i:{_MEASUREMENT_NUMBER_TOKEN})\s*"
+    r"(?:(?i:bytes?|GiB|gibibytes?|MiB|mebibytes?|KiB|kibibytes?|TiB|tebibytes?|PiB|pebibytes?|"
+    r"GB|gigabytes?|MB|megabytes?|KB|kilobytes?|TB|terabytes?|PB|petabytes?|"
+    r"ms|msecs?|milliseconds?|us|usecs?|microseconds?|ns|nanoseconds?|"
+    r"secs?|seconds?|mins?|minutes?|hrs?|hours?|days?|wks?|weeks?|mos?|months?|yrs?|years?|"
+    r"kg|kilograms?|grams?|mg|milligrams?|km|kilometers?|kilometres?|cm|centimeters?|centimetres?|"
+    r"mm|millimeters?|millimetres?|meters?|metres?|"
+    r"pages?|users?|requests?|tokens?|queries|query|records?|rows?|"
+    r"bps|kbps|mbps|gbps|hz|khz|mhz|ghz)|m|g)\b"
+)
+
+_CONTRA_UNIT_ALIASES: Dict[str, str] = {
+    "g": "gram",
+    "mg": "mg", "milligram": "mg", "milligrams": "mg",
+    "byte": "byte", "bytes": "byte",
+    "kib": "kib", "kibibyte": "kib", "kibibytes": "kib",
+    "mib": "mib", "mebibyte": "mib", "mebibytes": "mib",
+    "gib": "gib", "gibibyte": "gib", "gibibytes": "gib",
+    "tib": "tib", "tebibyte": "tib", "tebibytes": "tib",
+    "pib": "pib", "pebibyte": "pib", "pebibytes": "pib",
+}
+
+_NORM_REWRITE_UNITS = {"mg", "gram", "byte", "kib", "mib", "gib", "tib", "pib"}
+
+# Canonical dimension conversion multipliers using exact Decimal values (zero float rounding drift).
+# Data-size conventions are explicit and distinguishable:
+# - SI decimal units (KB, MB, GB, TB, PB) use exact powers of 1000.
+# - IEC binary units (KiB, MiB, GiB, TiB, PiB) use exact powers of 1024.
+_SINGLE_SCALE_DIMENSIONS: Dict[str, Tuple[str, Decimal]] = {
+    # Time -> base unit: seconds
+    "ns": ("time", Decimal("0.000000001")),
+    "us": ("time", Decimal("0.000001")),
+    "ms": ("time", Decimal("0.001")),
+    "sec": ("time", Decimal("1")),
+    "min": ("time", Decimal("60")),
+    "hr": ("time", Decimal("3600")),
+    "day": ("time", Decimal("86400")),
+    "week": ("time", Decimal("604800")),
+    # Mass -> base unit: grams
+    "mg": ("mass", Decimal("0.001")),
+    "gram": ("mass", Decimal("1")),
+    "kg": ("mass", Decimal("1000")),
+    # Data size -> base unit: bytes (explicit SI 1000^k vs IEC 1024^k)
+    "byte": ("data_size", Decimal("1")),
+    "kb": ("data_size", Decimal("1000")),
+    "mb": ("data_size", Decimal("1000000")),
+    "gb": ("data_size", Decimal("1000000000")),
+    "tb": ("data_size", Decimal("1000000000000")),
+    "pb": ("data_size", Decimal("1000000000000000")),
+    "kib": ("data_size", Decimal("1024")),
+    "mib": ("data_size", Decimal("1048576")),
+    "gib": ("data_size", Decimal("1073741824")),
+    "tib": ("data_size", Decimal("1099511627776")),
+    "pib": ("data_size", Decimal("1125899906842624")),
+    # Length -> base unit: meters
+    "mm": ("length", Decimal("0.001")),
+    "cm": ("length", Decimal("0.01")),
+    "meter": ("length", Decimal("1")),
+    "km": ("length", Decimal("1000")),
+    # Data rate -> base unit: bps
+    "bps": ("data_rate", Decimal("1")),
+    "kbps": ("data_rate", Decimal("1000")),
+    "mbps": ("data_rate", Decimal("1000000")),
+    "gbps": ("data_rate", Decimal("1000000000")),
+    # Frequency -> base unit: Hz
+    "hz": ("frequency", Decimal("1")),
+    "khz": ("frequency", Decimal("1000")),
+    "mhz": ("frequency", Decimal("1000000")),
+    "ghz": ("frequency", Decimal("1000000000")),
+}
 
 MONTH_DATE_PATTERN = re.compile(
     r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+\d{1,2}(?:st|nd|rd|th)?)?(?:\s*,?\s*(?:19|20)\d{2})?\b",
@@ -173,7 +260,7 @@ def strip_numbers_and_dates(text: str) -> str:
     """Strips numeric values, percentages, and dates to compare core semantic frames."""
     s = PERCENTAGE_PATTERN.sub(" ", text)
     s = CURRENCY_PATTERN.sub(" ", s)
-    s = MEASUREMENT_PATTERN.sub(" ", s)
+    s = CONTRADICTION_MEASUREMENT_PATTERN.sub(" ", s)
     s = DATE_PATTERN.sub(" ", s)
     s = MONTH_DATE_PATTERN.sub(" ", s)
     s = QUARTER_PATTERN.sub(" ", s)
@@ -222,14 +309,21 @@ def extract_structured_numbers(text: str) -> List[Dict[str, Any]]:
             "type": "currency"
         })
 
-    # 2. Measurements (runs before generic counted nouns so equivalent units like '140 ms' and '140 milliseconds' normalize identically)
-    for m in MEASUREMENT_PATTERN.finditer(text):
+    # 2. Measurements (runs before generic counted nouns so equivalent units and signed magnitudes normalize consistently)
+    for m in CONTRADICTION_MEASUREMENT_PATTERN.finditer(text):
         if _overlaps(m.start(), m.end()):
             continue
         raw_m = m.group(0).strip()
         covered_spans.append((m.start(), m.end()))
-        norm = normalize_number(raw_m)
-        unit = parse_measurement_unit(raw_m)
+        sign = "-" if raw_m.startswith("-") else ""
+        unsigned_raw = raw_m.lstrip("+-").strip()
+        unit = parse_measurement_unit(unsigned_raw)
+        if unit:
+            unit = _CONTRA_UNIT_ALIASES.get(unit, unit)
+        norm_unsigned = normalize_number(unsigned_raw)
+        if unit in _NORM_REWRITE_UNITS:
+            norm_unsigned = re.sub(r"[a-z]+$", unit, norm_unsigned)
+        norm = f"{sign}{norm_unsigned}"
         if not any(it["raw"] == raw_m for it in items):
             items.append({
                 "raw": raw_m,
@@ -376,13 +470,93 @@ def detect_percentage_conflict(
     return None
 
 
+def _extract_item_decimal(item: Dict[str, Any]) -> Optional[Decimal]:
+    """
+    Extracts an exact signed Decimal numeric magnitude from a structured measurement or counted-noun item.
+    """
+    raw = (item.get("raw") or "").strip().lower().replace(",", "")
+    if raw:
+        first_word = raw.split(None, 1)[0]
+        if first_word in _NUMBER_TOKEN_WORDS:
+            return _NUMBER_TOKEN_WORDS[first_word]
+        m = re.match(r"^([+-]?\d+(?:\.\d+)?)", raw)
+        if m:
+            try:
+                return Decimal(m.group(1))
+            except InvalidOperation:
+                return None
+
+    norm = (item.get("norm") or "").strip()
+    m_norm = re.match(r"^([+-]?\d+(?:\.\d+)?)", norm)
+    if m_norm:
+        try:
+            return Decimal(m_norm.group(1))
+        except InvalidOperation:
+            return None
+    return None
+
+
+def _get_unit_dimension(unit: Optional[str]) -> Optional[str]:
+    """Returns the physical/information dimension for a canonical unit string, or None if not convertible."""
+    if not unit:
+        return None
+    if unit in _SINGLE_SCALE_DIMENSIONS:
+        return _SINGLE_SCALE_DIMENSIONS[unit][0]
+    return None
+
+
+def compare_unit_quantities(
+    claim_item: Dict[str, Any],
+    evidence_item: Dict[str, Any]
+) -> Optional[bool]:
+    """
+    Compares two unit-bearing items (measurement or counted_noun) within compatible dimensions.
+    Returns:
+      - True if both items are comparable and represent the same quantity.
+      - False if both items are comparable and represent different quantities (conflict).
+      - None if the items have incompatible units/dimensions (e.g. ms vs meters, kg vs sec, users vs tickets).
+    """
+    c_type = claim_item.get("type")
+    e_type = evidence_item.get("type")
+    if c_type == "currency" or e_type == "currency":
+        return None
+
+    c_unit = claim_item.get("unit")
+    e_unit = evidence_item.get("unit")
+    if not c_unit or not e_unit:
+        return None
+
+    # Same canonical unit (including counted nouns like user/employees and same-unit measurements):
+    # compare magnitudes directly without scale ambiguity.
+    if c_unit == e_unit:
+        c_val = _extract_item_decimal(claim_item)
+        e_val = _extract_item_decimal(evidence_item)
+        if c_val is not None and e_val is not None:
+            return c_val == e_val
+        return claim_item.get("norm") == evidence_item.get("norm")
+
+    c_dim = _get_unit_dimension(c_unit)
+    e_dim = _get_unit_dimension(e_unit)
+    if c_dim is None or c_dim != e_dim:
+        return None
+
+    c_val = _extract_item_decimal(claim_item)
+    e_val = _extract_item_decimal(evidence_item)
+    if c_val is None or e_val is None:
+        return None
+
+    _, c_factor = _SINGLE_SCALE_DIMENSIONS[c_unit]
+    _, e_factor = _SINGLE_SCALE_DIMENSIONS[e_unit]
+    return (c_val * c_factor) == (e_val * e_factor)
+
+
 def detect_numerical_conflict(
     claim_text: str,
     evidence_text: str
 ) -> Optional[Dict[str, Any]]:
     """
-    Detects numerical conflicts where numbers refer to the same metric, currency, or counted entity.
-    Protects against flagging unrelated numbers.
+    Detects numerical conflicts where numbers refer to the same metric, currency, compatible dimension, or counted entity.
+    Protects against flagging unrelated numbers, currency/measurement cross-comparisons, and incompatible dimensions.
     """
     claim_items = extract_structured_numbers(claim_text)
     if not claim_items:
@@ -392,22 +566,19 @@ def detect_numerical_conflict(
     if not evidence_items:
         return None
 
-    # Compare items by category and anchor
+    # Compare items strictly within their compatible category and unit dimension
     for c_item in claim_items:
         c_norm = c_item["norm"]
         c_raw = c_item["raw"]
         c_type = c_item["type"]
         c_unit = c_item.get("unit")
 
-        # If number matches exactly in evidence, no conflict for this item
-        if any(e_item["norm"] == c_norm for e_item in evidence_items):
-            continue
-
-        # 1. Currency conflict check: both are currency expressions in a similar sentence
+        # 1. Currency conflict check: isolated strictly to currency items
         if c_type == "currency":
+            if any(e_item["type"] == "currency" and e_item["norm"] == c_norm for e_item in evidence_items):
+                continue
             for e_item in evidence_items:
                 if e_item["type"] == "currency" and e_item["norm"] != c_norm:
-                    # Check context around currency
                     c_clean = CURRENCY_PATTERN.sub(" ", claim_text)
                     e_clean = CURRENCY_PATTERN.sub(" ", evidence_text)
                     if compute_token_overlap(c_clean, e_clean)[0] >= 0.35:
@@ -422,14 +593,18 @@ def detect_numerical_conflict(
                                 f"'{e_item['raw']}' for the same metric."
                             )
                         }
+            continue
 
-        # 2. Counted noun and measurement unit conflict (e.g. '150 employees' vs '120 employees', '150 users' vs '120 users', '190 ms' vs '140 milliseconds')
+        # 2. Counted noun and measurement unit conflict (supports canonical cross-unit conversion
+        # such as ms <-> sec, mg <-> g, KB <-> MB <-> GB within the same dimension)
         if c_unit:
+            if any(compare_unit_quantities(c_item, e_item) is True for e_item in evidence_items):
+                continue
             for e_item in evidence_items:
-                if e_item.get("unit") == c_unit and e_item["norm"] != c_norm:
-                    if c_type == "measurement":
-                        c_clean = MEASUREMENT_PATTERN.sub(" ", claim_text)
-                        e_clean = MEASUREMENT_PATTERN.sub(" ", evidence_text)
+                if compare_unit_quantities(c_item, e_item) is False:
+                    if c_type == "measurement" or e_item.get("type") == "measurement":
+                        c_clean = CONTRADICTION_MEASUREMENT_PATTERN.sub(" ", claim_text)
+                        e_clean = CONTRADICTION_MEASUREMENT_PATTERN.sub(" ", evidence_text)
                         if compute_token_overlap(c_clean, e_clean)[0] < 0.25:
                             continue
                     return {
@@ -443,9 +618,12 @@ def detect_numerical_conflict(
                             f"'{e_item['raw']}'."
                         )
                     }
+            continue
 
-        # 3. Standalone number with strong contextual alignment (>0.60 overlap)
+        # 3. Standalone number with strong contextual alignment (>0.60 overlap), isolated from currency
         if c_type == "standalone":
+            if any(e_item["type"] != "currency" and e_item["norm"] == c_norm for e_item in evidence_items):
+                continue
             for e_item in evidence_items:
                 if e_item["type"] == "standalone" and e_item["norm"] != c_norm:
                     c_no_num = NUMERIC_VALUE_PATTERN.sub(" ", claim_text)
